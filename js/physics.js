@@ -1,6 +1,6 @@
 // 6-DOF flight dynamics. State in ECEF (doubles), attitude quaternion body(FRD)->ECEF.
 import { geodeticToEcef, ecefToGeodetic, nedBasis, qmul, qnorm, qrot, qconj, qFromHPR, hprFromQ, isa,
-  add, sub, scl, dot, cross, len, norm, D2R, R2D } from './geo.js';
+  add, sub, scl, dot, cross, len, norm, D2R, R2D } from './geo.js?v=1796337959';
 
 const G0 = 9.80665, RHO0 = 1.225, KT = 1.943844;
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
