@@ -1,11 +1,11 @@
-import { FLEET, byId } from './aircraft.js?v=1796337959';
-import { Aircraft } from './physics.js?v=1796337959';
-import { heightAt, ensureArea, heightAtAsync, addRunwayFlatten, makeTerrainProvider, RWY_LIFT, setGeoOffset, getGeoOffset } from './terrain.js?v=1796337959';
-import { createViewer, Airports, Buildings, Weather } from './world.js?v=1796337959';
-import { buildAircraft } from './models.js?v=1796337959';
-import { drawHUD } from './hud.js?v=1796337959';
-import { Audio } from './audio.js?v=1796337959';
-import { haversine, bearing, destPoint, D2R, R2D, qrot, qmul, qnorm, scl, add, sub, dot, norm, cross, ecefToGeodetic } from './geo.js?v=1796337959';
+import { FLEET, byId } from './aircraft.js?v=1796338438';
+import { Aircraft } from './physics.js?v=1796338438';
+import { heightAt, ensureArea, heightAtAsync, addRunwayFlatten, makeTerrainProvider, RWY_LIFT, setGeoOffset, getGeoOffset } from './terrain.js?v=1796338438';
+import { createViewer, Airports, Buildings, Weather } from './world.js?v=1796338438';
+import { buildAircraft } from './models.js?v=1796338438';
+import { drawHUD } from './hud.js?v=1796338438';
+import { Audio } from './audio.js?v=1796338438';
+import { haversine, bearing, destPoint, D2R, R2D, qrot, qmul, qnorm, scl, add, sub, dot, norm, cross, ecefToGeodetic } from './geo.js?v=1796338438';
 const C = window.Cesium, $ = s => document.querySelector(s);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), angDiff = (a, b) => ((a - b + 540) % 360) - 180;
 
@@ -82,6 +82,7 @@ async function setWx(v) { const s = weather.state;
 
 // ---------- spawning
 async function spawn(loc) {
+  if (mapMode) exitMap(true);
   const spec = byId(acSel.value); localStorage.acId = spec.id;
   $('#loading').classList.remove('hidden'); $('#loadTxt').textContent = 'Loading terrain & airport…';
   let lat, lon, alt, hdg, spd = 0, pitch = 0, onGround = true;
@@ -94,9 +95,9 @@ async function spawn(loc) {
     if (loc.final) { const d = loc.final * 1852, p = destPoint(la1, lo1, hdg + 180, d); lat = p[0]; lon = p[1]; alt = h + Math.tan(3 * D2R) * d + 15; spd = spec.Vref / 1.944 * 1.1; onGround = false; }
     else { const p = destPoint(la1, lo1, hdg, 60 + spec.model.L * 0.3); lat = p[0]; lon = p[1]; alt = h + RWY_LIFT; }
     if (!_flatPre.has(a[0])) { _flatPre.add(a[0]); viewer.terrainProvider = makeTerrainProvider(C); } // reload once so flattening is visible
-  } else { [lat, lon, alt, hdg, spd] = loc.air; alt *= 0.3048; spd /= 1.944; onGround = false; await ensureArea(lat, lon, 1); const gh = heightAt(lat, lon) ?? 0; alt = Math.max(alt, gh + 300); }
+  } else { [lat, lon, alt, hdg, spd] = loc.air; alt *= 0.3048; spd /= 1.944; onGround = false; await ensureArea(lat, lon, 1); const gh = heightAt(lat, lon) ?? 0; alt = loc.agl ? gh + alt : Math.max(alt, gh + 300); }
   // calibrate DEM (MSL) to Google 3D tiles (ellipsoid) height
-  if (buildings.google) { $('#loadTxt').textContent = 'Aligning with Google 3D…'; const off = await calibrateGoogle(lat, lon); const d = off - getGeoOffset(); setGeoOffset(off); alt += d; if (ap.rwy) ap.rwy.h += d; }
+  if (buildings.google) { $('#loadTxt').textContent = 'Aligning with Google 3D…'; const off = await calibrateGoogle(lat, lon); const d = off - getGeoOffset(); setGeoOffset(off); alt += d; if (ap.rwy) ap.rwy.h += d; if (Math.abs(d) > 1) viewer.terrainProvider = makeTerrainProvider(C); }
   ac = new Aircraft(spec);
   if (onGround) { ac.reset(lat, lon, alt, hdg, 0); ac.reset(lat, lon, alt + ac.gearHeight() - 0.06, hdg, 0, ac.groundPitch()); }
   else { ac.reset(lat, lon, alt, hdg, spd, 2); if (!spec.fixedGear && loc.final) { ac.ctl.gear = 1; ac.gearPos = 1; ac.ctl.flaps = spec.flaps.length - 1; ac.flap = 1; ac.ctl.thr = 0.55; ac.eng = 0.55; } }
@@ -113,11 +114,23 @@ async function spawn(loc) {
   toast(`${spec.name} — ${onGround ? 'Hold B / Space for brakes · P parking brake is ON — press P to release' : 'You have control'}`, 6000);
 }
 async function calibrateGoogle(lat, lon) {
-  setGeoOffset(0); const dem = heightAt(lat, lon) ?? 0;
+  const prev = getGeoOffset(); setGeoOffset(0); const dem = heightAt(lat, lon) ?? 0; setGeoOffset(prev);
   cam.setView({ destination: C.Cartesian3.fromDegrees(lon, lat, dem + 400), orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 } });
+  scene.globe.show = false;
   try { const res = await Promise.race([scene.sampleHeightMostDetailed([C.Cartographic.fromDegrees(lon, lat)], [model].filter(Boolean)), new Promise(r => setTimeout(() => r(null), 12000))]);
-    const gh = res && res[0] && res[0].height; if (gh !== undefined && gh !== null && isFinite(gh) && Math.abs(gh - dem) < 80) { console.log('geoid offset', (gh - dem).toFixed(2)); return gh - dem; } } catch (e) { console.warn(e); }
-  return 22; // fallback ~ Sydney geoid undulation
+    const gh = res && res[0] && res[0].height; if (gh !== undefined && gh !== null && isFinite(gh) && Math.abs(gh - dem - prev) > 0.5 && Math.abs(gh - dem) < 110) { console.log('geoid offset', (gh - dem).toFixed(2)); return gh - dem; } } catch (e) { console.warn(e); }
+  return prev;
+}
+function recalibrate(la, lo, rw) {
+  const prev = getGeoOffset(); setGeoOffset(0); const dem = heightAt(la, lo); setGeoOffset(prev); if (dem === undefined) return;
+  const excl = [model, ...debris.map(d => d.model)].filter(Boolean); scene.globe.show = false; const hs = [];
+  try { for (const t of [0.3, 0.4, 0.5, 0.6, 0.7]) { const h = scene.sampleHeight(C.Cartographic.fromDegrees(rw.lo1 + (rw.lo2 - rw.lo1) * t, rw.la1 + (rw.la2 - rw.la1) * t), excl); if (h !== undefined) hs.push(h); } }
+  finally { scene.globe.show = true; }
+  if (hs.length < 3) return; hs.sort((a, b) => a - b); const h = hs[Math.floor(hs.length / 2)]; // median along the runway centreline
+  if (hs[hs.length - 1] - hs[0] > 6) return; // inconsistent (tiles still loading)
+  const off = h - dem; if (Math.abs(off) > 110 || Math.abs(off - prev) < 1.5) return;
+  const d = off - prev; setGeoOffset(off); console.log('geoid recalibrated', off.toFixed(1));
+  ac.pos = add(ac.pos, scl(norm(ac.pos), d)); if (ap.rwy) ap.rwy.h += d; viewer.terrainProvider = makeTerrainProvider(C);
 }
 async function start() { spawn(LOCS.find(l => l.id === locSel.value)); }
 let modelUrl = null, modelInfo = null, lights = null, debris = [];
@@ -193,7 +206,8 @@ addEventListener('keydown', e => { if (e.target.tagName === 'INPUT' || e.target.
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', () => keys.clear());
 function onKey(k, e) {
-  if (k === 'escape') return togglePanel();
+  if (k === 'escape') { if (mapMode) { if (ac) exitMap(); return; } return togglePanel(); }
+  if (mapMode) return;
   if (!ac) return; const c = ac.ctl, s = ac.spec; audio.start();
   if (k === 'g' && !s.fixedGear) { if (ac.onGround && c.gear === 1) return toast('Gear lever locked — weight on wheels'); c.gear = c.gear ? 0 : 1; toast(c.gear ? 'Gear DOWN' : 'Gear UP'); }
   if (k === 'f') { c.flaps = Math.min(s.flaps.length - 1, c.flaps + 1); toast(`Flaps ${(s.flapLabels || s.flaps)[c.flaps]}`); }
@@ -346,7 +360,7 @@ let wxTimer = 0, slowTimer = 0, fpsAcc = 0, fpsN = 0;
 scene.preUpdate.addEventListener(() => {
   const now = performance.now(); let dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   fpsAcc += dt; fpsN++; if (fpsAcc > 1) { $('#fps').textContent = `${Math.round(fpsN / fpsAcc)} fps`; fpsAcc = 0; fpsN = 0; }
-  if (!ac) return;
+  if (!ac || mapMode) return;
   if (!paused) {
     readControls(dt); autopilot(dt);
     env.wind = weather.windNED(); env.turb = weather.turb(); env.dT = (weather.state.tempC ?? 15) - 15;
@@ -368,6 +382,7 @@ scene.preUpdate.addEventListener(() => {
   try { audio.update(ac.out, ac, view, muted); } catch (e) { console.warn('audio', e); }
   slowTimer -= dt; if (slowTimer <= 0) { slowTimer = 1; const la = ac.lat * R2D, lo = ac.lon * R2D;
     { const ahead = destPoint(la, lo, ac.out.trk, Math.min(ac.out.gs * 0.514 * 60, 15000)); ensureArea(la, lo, 1); ensureArea(ahead[0], ahead[1], 1); }
+    if (buildings.google && buildings.google.show && !ac.crashed) { const nr = airports.near(la, lo, 8)[0]; if (nr) { const rw = airports.runways(nr.a).sort((x, y) => y.Lft - x.Lft)[0]; if (rw) recalibrate((rw.la1 + rw.la2) / 2, (rw.lo1 + rw.lo2) / 2, rw); } }
     airports.update(la, lo); if ($('#bldg').checked) buildings.update(la, lo, ac.out.agl * 0.3048); else buildings.clearOsm();
     weather.update(la, lo, cam.position); airports.updatePapi(cam.position);
     const sunUp = isDay(); airports.setNight(!sunUp);
@@ -377,6 +392,73 @@ scene.preUpdate.addEventListener(() => {
 });
 function isDay() { const sp = C.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(viewer.clock.currentTime); const icrf = C.Transforms.computeIcrfToFixedMatrix(viewer.clock.currentTime); if (!icrf) return true;
   const sun = C.Matrix3.multiplyByVector(icrf, sp, new C.Cartesian3()); return C.Cartesian3.dot(C.Cartesian3.normalize(sun, sun), C.Cartesian3.normalize(new C.Cartesian3(...ac.pos), new C.Cartesian3())) > -0.05; }
+// ---------- World map: spinnable globe with every airport; click to fly anywhere
+let mapMode = false, dots = null, dotLabels = null, mapSaved = null;
+function buildDots() {
+  dots = scene.primitives.add(new C.PointPrimitiveCollection()); dotLabels = scene.primitives.add(new C.LabelCollection());
+  const col = { 3: C.Color.fromCssColorString('#ff9a3c'), 2: C.Color.fromCssColorString('#ffe066'), 1: C.Color.fromCssColorString('#e8eef5') };
+  for (const a of airportsData) { const t = a[3];
+    dots.add({ id: { apt: a }, position: C.Cartesian3.fromDegrees(a[5], a[4], 0), pixelSize: t === 3 ? 8 : t === 2 ? 6 : 4, color: col[t], outlineColor: C.Color.BLACK.withAlpha(0.6), outlineWidth: 1,
+      distanceDisplayCondition: new C.DistanceDisplayCondition(0, t === 3 ? 4e7 : t === 2 ? 4.5e6 : 9e5), disableDepthTestDistance: 0 });
+    if (t === 3) dotLabels.add({ position: C.Cartesian3.fromDegrees(a[5], a[4], 0), text: (a[1] || a[0]) + ' ' + a[7], font: '600 12px system-ui', fillColor: C.Color.WHITE, outlineColor: C.Color.BLACK, outlineWidth: 3, style: C.LabelStyle.FILL_AND_OUTLINE,
+      pixelOffset: new C.Cartesian2(8, -8), horizontalOrigin: C.HorizontalOrigin.LEFT, distanceDisplayCondition: new C.DistanceDisplayCondition(0, 2.5e6) }); }
+}
+function enterMap() {
+  if (mapMode) return; mapMode = true; document.body.classList.add('mapmode'); $('#mapUI').classList.remove('hidden'); $('#mapCard').classList.add('hidden');
+  if (!dots) buildDots(); dots.show = dotLabels.show = true;
+  mapSaved = { google: buildings.google?.show, fov: cam.frustum.fov };
+  if (buildings.google) buildings.google.show = false; buildings.prims.forEach(p => p.show = false);
+  if (model) model.show = false; if (lights) lights.show = false; airports.labels.show = false;
+  cam.frustum.fov = C.Math.toRadians(60);
+  const c = scene.screenSpaceCameraController; c.enableInputs = true; c.enableTilt = true; c.minimumZoomDistance = 2000;
+  const la = ac ? ac.lat * R2D : -33.9, lo = ac ? ac.lon * R2D : 151.2;
+  cam.flyTo({ destination: C.Cartesian3.fromDegrees(lo, la, 6.5e6), duration: 1.8 });
+}
+function exitMap(spawning) {
+  mapMode = false; document.body.classList.remove('mapmode'); $('#mapUI').classList.add('hidden');
+  if (dots) dots.show = dotLabels.show = false; airports.labels.show = true;
+  if (buildings.google && mapSaved) buildings.google.show = true; buildings.prims.forEach(p => p.show = true);
+  scene.screenSpaceCameraController.enableInputs = false; cam.frustum.fov = mapSaved?.fov ?? C.Math.toRadians(60);
+  lastT = performance.now(); if (!spawning && ac) paused = false;
+}
+$('#mapBtn').onclick = () => { audio.start(); enterMap(); }; $('#mapBtn2').onclick = () => { audio.start(); togglePanel(false); enterMap(); };
+$('#mapClose').onclick = () => { if (ac) exitMap(); else { exitMap(); togglePanel(true); } };
+const pickHandler = new C.ScreenSpaceEventHandler(scene.canvas);
+pickHandler.setInputAction(e => { if (!mapMode) return;
+  const picked = scene.pick(e.position);
+  if (picked && picked.id && picked.id.apt) return showAirportCard(picked.id.apt);
+  const ray = cam.getPickRay(e.position), hit = scene.globe.pick(ray, scene) || cam.pickEllipsoid(e.position);
+  if (!hit) return; const cg = C.Cartographic.fromCartesian(hit); showPlaceCard(cg.latitude * R2D, cg.longitude * R2D);
+}, C.ScreenSpaceEventType.LEFT_CLICK);
+function card(html) { const c = $('#mapCard'); c.innerHTML = html; c.classList.remove('hidden'); }
+function showAirportCard(a) {
+  const rws = airports.runways(a), elev = Math.round(a[6]);
+  const kind = { 3: 'Major airport', 2: 'Regional airport', 1: 'Small airfield' }[a[3]];
+  let h = `<h3>${a[2]}</h3><div class="meta">${a[0]}${a[1] ? ' / ' + a[1] : ''} · ${a[7] || ''} ${a[8]} · ${kind} · elev ${elev.toLocaleString()} ft</div>`;
+  const spec = byId(acSel.value);
+  h += `<div class="lbl">Aircraft</div><div class="meta" style="margin:2px 0 0">${spec.name} — change in Menu</div>`;
+  if (!rws.length) h += '<div class="meta">No runway data for this airport.</div>';
+  else { const ends = []; for (const r of rws) ends.push([r.id1, r.Lft, r.paved], [r.id2, r.Lft, r.paved]);
+    h += '<div class="lbl">Take off from runway</div><div class="rw">' + ends.map(([id, L, p]) => `<button class="btn primary" data-go="rwy" data-r="${id}">${id} <span style="opacity:.7">${Math.round(L).toLocaleString()} ft${p ? '' : ' · grass/dirt'}</span></button>`).join('') + '</div>';
+    h += '<div class="lbl">Start on final approach (10 nm)</div><div class="rw">' + ends.map(([id]) => `<button class="btn" data-go="app" data-r="${id}">${id}</button>`).join('') + '</div>';
+    const longest = rws.reduce((m, r) => Math.max(m, r.Lft), 0);
+    if (longest < 6000 && spec.cat === 'jet' && spec.mass > 50000) h += `<div class="meta" style="color:#ffb000;margin-top:8px">⚠ Longest runway is ${Math.round(longest).toLocaleString()} ft — short for a ${spec.name}.</div>`; }
+  card(h);
+  $('#mapCard').querySelectorAll('[data-go]').forEach(b => b.onclick = () => spawn(b.dataset.go === 'rwy' ? { apt: a[0], rwy: b.dataset.r } : { apt: a[0], rwy: b.dataset.r, final: 10 }));
+  cam.flyTo({ destination: C.Cartesian3.fromDegrees(a[5], a[4] - 0.06, 9000), orientation: { heading: 0, pitch: C.Math.toRadians(-55), roll: 0 }, duration: 1.6 });
+}
+function showPlaceCard(la, lo) {
+  const near = airports.near(la, lo, 120).slice(0, 3);
+  let h = `<h3>${Math.abs(la).toFixed(3)}°${la < 0 ? 'S' : 'N'}, ${Math.abs(lo).toFixed(3)}°${lo < 0 ? 'W' : 'E'}</h3><div class="meta">Start in the air here, heading north</div>`;
+  h += '<div class="rw">' + [[1500, 'Low · 1,500 ft'], [5000, '5,000 ft'], [12000, '12,000 ft'], [36000, 'Cruise · FL360']].map(([ft, t]) => `<button class="btn ${ft === 5000 ? 'primary' : ''}" data-ft="${ft}">${t}</button>`).join('') + '</div>';
+  if (near.length) h += '<div class="lbl">Nearest airports</div>' + near.map(({ a, d }) => `<div class="rw"><button class="btn" data-apt="${a[0]}">${a[0]} · ${a[2]} <span style="opacity:.6">${(d / 1852).toFixed(0)} nm</span></button></div>`).join('');
+  card(h);
+  $('#mapCard').querySelectorAll('[data-ft]').forEach(b => b.onclick = () => { const ft = +b.dataset.ft, spec = byId(acSel.value);
+    const kt = ft >= 30000 ? Math.min(spec.Vne * 1.6, 480) : Math.max(spec.Vref * 1.5, Math.min(250, spec.Vne * 0.8)); spawn({ air: [la, lo, ft, 0, kt], agl: ft < 20000 }); });
+  $('#mapCard').querySelectorAll('[data-apt]').forEach(b => b.onclick = () => showAirportCard(airports.find(b.dataset.apt)));
+}
+$('#mapSearch').oninput = e => { const q = e.target.value.trim(), box = $('#mapRes'); box.innerHTML = ''; if (q.length < 2) return;
+  airports.search(q).slice(0, 20).forEach(a => { const d = document.createElement('div'); d.textContent = `${a[0]}${a[1] ? ' (' + a[1] + ')' : ''} — ${a[2]}, ${a[7] || ''} ${a[8]}`; d.onclick = () => { box.innerHTML = ''; showAirportCard(a); }; box.appendChild(d); }); };
 // initial view: Sydney from above
 cam.setView({ destination: C.Cartesian3.fromDegrees(151.19, -33.99, 6000), orientation: { heading: C.Math.toRadians(10), pitch: C.Math.toRadians(-25), roll: 0 } });
 $('#loading').classList.add('hidden');

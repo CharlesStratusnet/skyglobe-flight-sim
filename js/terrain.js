@@ -95,7 +95,7 @@ export function makeTerrainProvider(Cesium) {
         const x0 = fx | 0, y0 = fy | 0, ax = fx - x0, ay = fy - y0, k = y0 * TS + x0;
         let hv = (h[k] * (1 - ax) + h[k + 1] * ax) * (1 - ay) + (h[k + TS] * (1 - ax) + h[k + TS + 1] * ax) * ay;
         if (useFlat) hv = applyFlatten(u, v, hv);
-        out[j * W + i] = hv;
+        out[j * W + i] = hv + GEO;
       }
       return out;
     }

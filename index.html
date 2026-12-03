@@ -20,6 +20,18 @@
   .row{display:flex;gap:8px;align-items:center} .row>*{flex:1}
   .hidden{display:none!important}
   body.nohud #hud{display:none!important}
+  body.mapmode #hud,body.mapmode #help,body.mapmode #topbar,body.mapmode #panel,body.mapmode #crash{display:none!important}
+  #mapUI{position:absolute;inset:0;pointer-events:none;z-index:9}
+  #mapBar{pointer-events:auto;position:absolute;top:12px;left:12px;right:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:rgba(10,13,18,.82);backdrop-filter:blur(10px);padding:10px 14px;border-radius:10px}
+  #mapBar b{font-size:15px} .mhint{font-size:12px;opacity:.65;flex:1;min-width:200px} #mapSearch{max-width:280px}
+  #mapRes{pointer-events:auto;position:absolute;top:70px;right:12px;width:340px;max-height:50%;overflow:auto;background:rgba(10,13,18,.9);border-radius:10px}
+  #mapRes div{padding:7px 12px;font-size:13px;cursor:pointer;border-bottom:1px solid #1c232d} #mapRes div:hover{background:#1c2633}
+  #mapCard{pointer-events:auto;position:absolute;left:12px;bottom:16px;width:380px;max-width:calc(100% - 24px);max-height:60%;overflow:auto;background:rgba(10,13,18,.92);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:14px 16px;backdrop-filter:blur(12px)}
+  #mapCard h3{margin:0 0 2px;font-size:17px} #mapCard .meta{font-size:12px;opacity:.65;margin-bottom:10px}
+  #mapCard .rw{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0} #mapCard .rw .btn{padding:6px 10px;font-size:12px}
+  #mapCard .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.8px;opacity:.55;margin-top:10px}
+  #mapLegend{position:absolute;right:12px;bottom:16px;display:flex;gap:12px;font-size:12px;background:rgba(10,13,18,.75);padding:6px 10px;border-radius:8px}
+  #mapLegend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
   @media (max-width:1300px){#help{transform:scale(.78);transform-origin:top right}}
   #searchRes div{padding:6px 8px;font-size:12px;cursor:pointer;border-bottom:1px solid #1c232d} #searchRes div:hover{background:#1c2633}
   #toast{position:absolute;top:64px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.7);padding:9px 16px;border-radius:8px;font-size:14px;opacity:0;transition:opacity .4s;pointer-events:none;z-index:7}
@@ -36,7 +48,7 @@
 <body>
 <div id="globe"></div>
 <canvas id="hud"></canvas>
-<div id="topbar"><button class="btn" id="menuBtn">☰ Menu (Esc)</button><button class="btn" id="hudBtn" onclick="document.body.classList.toggle('nohud');this.textContent=document.body.classList.contains('nohud')?'Show instruments':'Hide instruments'">Hide instruments</button><span id="status">Sydney, Australia</span></div>
+<div id="topbar"><button class="btn" id="menuBtn">☰ Menu (Esc)</button><button class="btn primary" id="mapBtn">🌍 World map</button><button class="btn" id="hudBtn" onclick="document.body.classList.toggle('nohud');this.textContent=document.body.classList.contains('nohud')?'Show instruments':'Hide instruments'">Hide instruments</button><span id="status">Sydney, Australia</span></div>
 <div id="fps"></div>
 <div id="toast"></div>
 <div id="panel">
@@ -44,7 +56,7 @@
   <div class="sub">Real Earth · real terrain · 14,275 real airports · live weather. Focus: Sydney.</div>
   <label>Aircraft</label><select id="acSel"></select>
   <label>Start location</label><select id="locSel"></select>
-  <div class="row" style="margin-top:12px"><button class="btn primary" id="startBtn">Fly ▶</button><button class="btn" id="resume">Resume</button></div>
+  <div class="row" style="margin-top:12px"><button class="btn primary" id="startBtn">Fly ▶</button><button class="btn" id="mapBtn2">🌍 Pick anywhere on the globe</button><button class="btn" id="resume">Resume</button></div>
   <label>Time of day</label>
   <select id="timeSel"><option value="real">Real time (now)</option><option value="dawn">Dawn</option><option value="morning">Morning</option><option value="noon">Midday</option><option value="afternoon">Afternoon</option><option value="sunset">Sunset</option><option value="night">Night</option></select>
   <label>Weather</label>
@@ -62,7 +74,14 @@
   <div id="searchRes"></div>
 </div>
 <div id="help"><div class="ht">CONTROLS</div><kbd>↓ / ↑</kbd><span>pull up / push down</span><kbd>← / →</kbd><span>bank left / right</span><kbd>Q / E</kbd><span>rudder / steer on ground</span><kbd>Shift / Ctrl</kbd><span>throttle up / down</span><kbd>Backspace</kbd><span>throttle idle</span><kbd>T (hold)</kbd><span>reverse thrust</span><kbd>G</kbd><span>landing gear up / down</span><kbd>F / V</kbd><span>flaps extend / retract</span><kbd>/</kbd><span>spoilers / speedbrake</span><kbd>Space</kbd><span>wheel brakes (hold)</span><kbd>P</kbd><span>parking brake</span><kbd>Z</kbd><span>autopilot on / off</span><kbd>[ ]</kbd><span>autopilot heading</span><kbd>; '</kbd><span>autopilot altitude</span><kbd>X  ,  .</kbd><span>autothrottle / speed</span><kbd>L</kbd><span>ILS approach + autoland</span><kbd>K</kbd><span>flight assist on / off</span><kbd>1 2 3 4</kbd><span>cockpit · chase · orbit · flyby</span><kbd>Mouse drag</kbd><span>look around</span><kbd>Wheel</kbd><span>zoom</span><kbd>R</kbd><span>restart</span><kbd>M</kbd><span>mute</span><kbd>Esc</kbd><span>menu</span><kbd>I</kbd><span>hide this legend</span></div>
+<div id="mapUI" class="hidden">
+  <div id="mapBar"><b>World map</b><span class="mhint">Drag to spin · scroll/pinch to zoom · click an airport, or anywhere on Earth</span>
+    <input id="mapSearch" type="text" placeholder="Search airport or city…"><button class="btn" id="mapClose">✕ Back to flying</button></div>
+  <div id="mapRes"></div>
+  <div id="mapCard" class="hidden"></div>
+  <div id="mapLegend"><span><i style="background:#ff9a3c"></i>Major</span><span><i style="background:#ffe066"></i>Regional</span><span><i style="background:#e8eef5"></i>Small</span></div>
+</div>
 <div id="crash" class="hidden"><h2>CRASH</h2><div id="crashWhy"></div><div style="margin-top:10px;opacity:.75">Press R to restart · Esc for menu</div></div>
 <div id="loading"><div class="spin"></div><div id="loadTxt">Loading the world…</div></div>
-<script type="module" src="js/main.js?v=1796337959"></script>
+<script type="module" src="js/main.js?v=1796338438"></script>
 </body></html>
