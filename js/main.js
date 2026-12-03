@@ -1,11 +1,11 @@
-import { FLEET, byId } from './aircraft.js?v=1796338438';
-import { Aircraft } from './physics.js?v=1796338438';
-import { heightAt, ensureArea, heightAtAsync, addRunwayFlatten, makeTerrainProvider, RWY_LIFT, setGeoOffset, getGeoOffset } from './terrain.js?v=1796338438';
-import { createViewer, Airports, Buildings, Weather } from './world.js?v=1796338438';
-import { buildAircraft } from './models.js?v=1796338438';
-import { drawHUD } from './hud.js?v=1796338438';
-import { Audio } from './audio.js?v=1796338438';
-import { haversine, bearing, destPoint, D2R, R2D, qrot, qmul, qnorm, scl, add, sub, dot, norm, cross, ecefToGeodetic } from './geo.js?v=1796338438';
+import { FLEET, byId } from './aircraft.js?v=1796339110';
+import { Aircraft } from './physics.js?v=1796339110';
+import { heightAt, ensureArea, heightAtAsync, addRunwayFlatten, makeTerrainProvider, RWY_LIFT, setGeoOffset, getGeoOffset } from './terrain.js?v=1796339110';
+import { createViewer, Airports, Buildings, Weather } from './world.js?v=1796339110';
+import { buildAircraft, LIVERIES, setCustomTail } from './models.js?v=1796339110';
+import { drawHUD } from './hud.js?v=1796339110';
+import { Audio } from './audio.js?v=1796339110';
+import { haversine, bearing, destPoint, D2R, R2D, qrot, qmul, qnorm, scl, add, sub, dot, norm, cross, ecefToGeodetic } from './geo.js?v=1796339110';
 const C = window.Cesium, $ = s => document.querySelector(s);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), angDiff = (a, b) => ((a - b + 540) % 360) - 180;
 
@@ -21,7 +21,7 @@ const ap = { on: false, hdg: null, alt: null, spd: null, vs: 0, vsMode: false, a
 const look = { yaw: 0, pitch: 0, dist: 1, orbitYaw: 160, orbitPitch: 12 };
 const keys = new Set(); let fx = []; let lastTouch = null, crashShown = false;
 const env = { ground: (la, lo) => heightAt(la, lo) ?? lastGround, wind: [0, 0, 0], turb: 0 }; let lastGround = 0;
-window.sim = { get ac() { return ac; }, viewer, ap, weather, buildings, airports, keys };
+window.sim = { get ac() { return ac; }, viewer, ap, weather, buildings, airports, keys, get look() { return look; }, setView: v => setView(v) };
 
 // ---------- locations (Sydney focus + world)
 const SYD = airports.find('YSSY');
@@ -40,7 +40,15 @@ const LOCS = [
 ];
 // ---------- UI
 const acSel = $('#acSel'), locSel = $('#locSel');
-FLEET.forEach(a => acSel.add(new Option(a.name, a.id))); LOCS.forEach(l => locSel.add(new Option(l.name, l.id)));
+FLEET.forEach(a => acSel.add(new Option(a.name, a.id))); LIVERIES.forEach(l => $('#livSel').add(new Option(l.name, l.id)));
+try { $('#livSel').value = localStorage.livery || 'qantas'; } catch (_) {}
+function loadCustomTail(url) { const img = new Image(); img.onload = () => { setCustomTail(img); if (ac && model && $('#livSel').value === 'tmac') loadModel(ac.spec); }; img.src = url; }
+try { if (localStorage.customTail) loadCustomTail(localStorage.customTail); } catch (_) {}
+$('#tailPic').onchange = e => { const f = e.target.files[0]; if (!f) return; const r = new FileReader();
+  r.onload = () => { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'), k = 512 / Math.max(im.width, im.height); c.width = im.width * k; c.height = im.height * k; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/jpeg', 0.88); try { localStorage.customTail = url; } catch (_) {} $('#livSel').value = 'tmac'; try { localStorage.livery = 'tmac'; } catch (_) {} loadCustomTail(url); toast('Tail picture set on TMAC Airlines (saved on this device only)'); }; im.src = r.result; }; r.readAsDataURL(f); };
+$('#tailPicClear').onclick = () => { try { delete localStorage.customTail; } catch (_) {} setCustomTail(null); if (ac && model) loadModel(ac.spec); toast('Tail picture removed'); };
+$('#livSel').onchange = e => { try { localStorage.livery = e.target.value; } catch (_) {} if (ac && model) loadModel(ac.spec); }; LOCS.forEach(l => locSel.add(new Option(l.name, l.id)));
 acSel.value = localStorage.acId || 'a320'; locSel.value = 'yssy34l';
 $('#startBtn').onclick = () => { audio.start(); start(); };
 $('#gkey').value = localStorage.gkey || '';
@@ -93,7 +101,7 @@ async function spawn(loc) {
     hdg = bearing(la1, lo1, la2, lo2); await ensureArea(la1, lo1, 1); const h = await addRunwayFlatten(rw);
     ap.rwy = { la: la1, lo: lo1, hdg, h: h + RWY_LIFT, id: loc.rwy, la2, lo2 };
     if (loc.final) { const d = loc.final * 1852, p = destPoint(la1, lo1, hdg + 180, d); lat = p[0]; lon = p[1]; alt = h + Math.tan(3 * D2R) * d + 15; spd = spec.Vref / 1.944 * 1.1; onGround = false; }
-    else { const p = destPoint(la1, lo1, hdg, 60 + spec.model.L * 0.3); lat = p[0]; lon = p[1]; alt = h + RWY_LIFT; }
+    else { const p = destPoint(la1, lo1, hdg, 200 + spec.model.L * 0.3); lat = p[0]; lon = p[1]; alt = h + RWY_LIFT; }
     if (!_flatPre.has(a[0])) { _flatPre.add(a[0]); viewer.terrainProvider = makeTerrainProvider(C); } // reload once so flattening is visible
   } else { [lat, lon, alt, hdg, spd] = loc.air; alt *= 0.3048; spd /= 1.944; onGround = false; await ensureArea(lat, lon, 1); const gh = heightAt(lat, lon) ?? 0; alt = loc.agl ? gh + alt : Math.max(alt, gh + 300); }
   // calibrate DEM (MSL) to Google 3D tiles (ellipsoid) height
@@ -137,7 +145,7 @@ let modelUrl = null, modelInfo = null, lights = null, debris = [];
 async function loadModel(spec) {
   if (model) { scene.primitives.remove(model); model = null; }
   clearDebris();
-  const built = buildAircraft(spec); modelUrl = built.url; modelInfo = built.info;
+  const built = buildAircraft(spec, $('#livSel').value); modelUrl = built.url; modelInfo = built.info;
   model = await C.Model.fromGltfAsync({ url: modelUrl, shadows: C.ShadowMode.ENABLED, minimumPixelSize: 0, forwardAxis: C.Axis.X, upAxis: C.Axis.Y });
   scene.primitives.add(model); modelSpec = spec;
   if (!lights) lights = scene.primitives.add(new C.PointPrimitiveCollection({ blendOption: C.BlendOption.TRANSLUCENT }));

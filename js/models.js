@@ -11,12 +11,12 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 class Builder {
   constructor() { this.nodes = {}; this.el = 0; }
   begin(ref) { this.el++; this.ref = ref || null; this.cur = []; return this; }
-  tri(node, mat, a, b, c) { const n = (this.nodes[node] ||= { origin: [0, 0, 0], prims: {} }); (n.prims[mat] ||= []).push({ a, b, c, el: this.el }); this.cur.push([node, mat, n.prims[mat].length - 1]); }
-  quad(node, mat, a, b, c, d) { this.tri(node, mat, a, b, c); this.tri(node, mat, a, c, d); }
+  tri(node, mat, a, b, c, uv) { const n = (this.nodes[node] ||= { origin: [0, 0, 0], prims: {} }); (n.prims[mat] ||= []).push({ a, b, c, el: this.el, uv }); this.cur.push([node, mat, n.prims[mat].length - 1]); }
+  quad(node, mat, a, b, c, d, q) { this.tri(node, mat, a, b, c, q && [q[0], q[1], q[2]]); this.tri(node, mat, a, c, d, q && [q[0], q[2], q[3]]); }
   end() { // orient triangles of this element outward from its reference point (default: centroid)
     let ref = this.ref; if (!ref) { let s = [0, 0, 0], k = 0; for (const [n, m, i] of this.cur) { const t = this.nodes[n].prims[m][i]; s = add(s, add(t.a, add(t.b, t.c))); k += 3; } ref = scl(s, 1 / k); }
     for (const [n, m, i] of this.cur) { const t = this.nodes[n].prims[m][i]; const nr = cross(sub(t.b, t.a), sub(t.c, t.a)); const cen = scl(add(t.a, add(t.b, t.c)), 1 / 3);
-      const r = typeof ref === 'function' ? ref(cen) : ref; if (dot(nr, sub(cen, r)) < 0) { const tmp = t.b; t.b = t.c; t.c = tmp; } }
+      const r = typeof ref === 'function' ? ref(cen) : ref; if (dot(nr, sub(cen, r)) < 0) { const tmp = t.b; t.b = t.c; t.c = tmp; if (t.uv) { const u = t.uv[1]; t.uv[1] = t.uv[2]; t.uv[2] = u; } } }
   }
 }
 // NACA 4-digit symmetric half-thickness (fraction of chord)
@@ -25,13 +25,15 @@ const naca = (u, t) => 5 * t * (0.2969 * Math.sqrt(u) - 0.126 * u - 0.3516 * u *
 function panel(B, node, mat, o) {
   const { rootLE, tipLE, rootCh, tipCh, thick, th = 0.12, c0 = 0, c1 = 1, s0 = 0, s1 = 1, nU = 9, nS = 1, chordDir = [-1, 0, 0] } = o;
   B.begin(o.ref);
+  const us = []; for (let i = 0; i <= nU; i++) us.push(c0 + (c1 - c0) * (0.5 - 0.5 * Math.cos(Math.PI * i / nU)));
+  const uvU = us.concat(us.slice().reverse());
   const sec = s => { const le = lerp3(rootLE, tipLE, s), ch = rootCh + (tipCh - rootCh) * s, top = [], bot = [];
-    for (let i = 0; i <= nU; i++) { const u = c0 + (c1 - c0) * (0.5 - 0.5 * Math.cos(Math.PI * i / nU)); const base = add(le, scl(chordDir, u * ch)), h = Math.max(naca(Math.min(u, 0.9999), th), 0.0015) * ch;
+    for (const u of us) { const base = add(le, scl(chordDir, u * ch)), h = Math.max(naca(Math.min(u, 0.9999), th), 0.0015) * ch;
       top.push(add(base, scl(thick, h))); bot.push(add(base, scl(thick, -h))); }
     return top.concat(bot.reverse()); };
-  let A = sec(s0); const n = A.length;
-  for (let k = 1; k <= nS; k++) { const Bs = sec(s0 + (s1 - s0) * k / nS);
-    for (let i = 0; i < n; i++) { const j = (i + 1) % n; B.quad(node, mat, A[i], Bs[i], Bs[j], A[j]); } A = Bs; }
+  let A = sec(s0), sa = s0; const n = A.length;
+  for (let k = 1; k <= nS; k++) { const sb = s0 + (s1 - s0) * k / nS, Bs = sec(sb);
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; B.quad(node, mat, A[i], Bs[i], Bs[j], A[j], [[uvU[i], sa], [uvU[i], sb], [uvU[j], sb], [uvU[j], sa]]); } A = Bs; sa = sb; }
   const capS = sec(s0), capE = A; for (let i = 1; i < n - 1; i++) { B.tri(node, mat, capS[0], capS[i], capS[i + 1]); B.tri(node, mat, capE[0], capE[i + 1], capE[i]); }
   B.end();
 }
@@ -41,7 +43,8 @@ function loft(B, nodeFn, matFn, secs, seg = 28, ref) {
   const P = (S, a) => [S[0], (S[4] || 0) + Math.sin(a) * S[1], S[3] + Math.cos(a) * S[2]]; // a=0 bottom
   for (let i = 0; i < secs.length - 1; i++) for (let k = 0; k < seg; k++) { const a0 = k / seg * 2 * Math.PI, a1 = (k + 1) / seg * 2 * Math.PI;
     const node = nodeFn(i), mat = matFn(i, (k + 0.5) / seg);
-    B.quad(node, mat, P(secs[i], a0), P(secs[i + 1], a0), P(secs[i + 1], a1), P(secs[i], a1)); }
+    const u0 = i / (secs.length - 1), u1 = (i + 1) / (secs.length - 1), v0 = k / seg, v1 = (k + 1) / seg;
+    B.quad(node, mat, P(secs[i], a0), P(secs[i + 1], a0), P(secs[i + 1], a1), P(secs[i], a1), [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]); }
   B.end();
 }
 function interpZ(secs, x) { for (let i = 0; i < secs.length - 1; i++) { const a = secs[i], b = secs[i + 1]; if ((x <= a[0] && x >= b[0]) || (x >= a[0] && x <= b[0])) { const t = (x - a[0]) / ((b[0] - a[0]) || 1); return a[3] + (b[3] - a[3]) * t; } } return secs[0][3]; }
@@ -51,7 +54,8 @@ function box(B, node, mat, c, s) { const [x, y, z] = c, [a, b, d] = s.map(v => v
 function disc(B, node, mat, c, r, seg = 24, axis = 'x') { B.begin(add(c, [-1, 0, 0])); for (let k = 0; k < seg; k++) { const a0 = k / seg * 2 * Math.PI, a1 = (k + 1) / seg * 2 * Math.PI;
   B.tri(node, mat, c, add(c, [0, Math.sin(a0) * r, Math.cos(a0) * r]), add(c, [0, Math.sin(a1) * r, Math.cos(a1) * r])); } B.end(); }
 
-export function buildAircraft(spec) {
+export function buildAircraft(spec, liveryId) {
+  const LV = LIVERIES.find(l => l.id === liveryId) || LIVERIES[0];
   const M = spec.model, B = new Builder(), info = { hinges: {}, groups: {}, lights: {}, delta: !!M.delta };
   const L = M.L, R = M.D / 2, nx = M.noseX, tx = nx - L, fighter = spec.id === 'f35', conc = spec.id === 'concorde';
   // ---------------- fuselage
@@ -67,12 +71,14 @@ export function buildAircraft(spec) {
     secs.push([x, Math.max(ry ?? r * R, 0.03), Math.max(rz ?? r * R, 0.03), zc, 0]); }
   const split = Math.round(N * (fighter ? 0.4 : 0.42));
   const glassCockpit = (t, ang) => !fighter && t > 0.035 && t < 0.085 && ang > 0.62 && ang < 0.87 && !(Math.abs(ang - 0.75) < 0.006);
+  const tex = !fighter && typeof document !== 'undefined';
   loft(B, i => i < split ? 'fuseF' : 'fuseR', (i, ang) => { const t = i / N; const side = Math.abs(ang - 0.5); // 0 bottom .. 0.5 top
+      if (tex) return 'skin';
       if (glassCockpit(t, Math.abs(ang - 0.5) + 0.5) || glassCockpit(t, 1 - Math.abs(ang - 0.5) + 0)) return 'glass';
       if (side < 0.2 && !fighter && !conc) return 'belly';
       if (t > 0.78 && side > 0.3) return 'livery';
       if (!fighter && !conc && side > 0.27 && side < 0.29 && t > 0.1 && t < 0.78) return 'cheat';
-      return 'paint'; }, secs, 36);
+      return 'paint'; }, secs, 48);
   // cockpit windscreen panes (raised slightly)
   const rAt = x => { for (let i = 0; i < N; i++) if (x <= secs[i][0] && x >= secs[i + 1][0]) { const a = secs[i], b = secs[i + 1], f = (x - a[0]) / (b[0] - a[0]); return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f]; } return [0.1, 0.1, 0]; };
   const onHull = (x, ang, off = 0.012) => { const [ry, rz, zc] = rAt(x); return [x, Math.sin(ang) * (ry + off), zc + Math.cos(ang) * (rz + off)]; };
@@ -83,7 +89,8 @@ export function buildAircraft(spec) {
       const P = (x, a, f) => { const [ry, rz, zc] = rAt(x); const ang = a; return [x, Math.sin(ang) * (ry + 0.02), zc - rz * (1 - f * 0.5) * Math.cos(Math.PI - ang) ]; };
       B.quad('fuseF', 'glass', P(x0, A0, 0.15), P(x0, A1, 0.15), P(x1, A1, -0.25), P(x1, A0, -0.25)); B.end(); } }
   // cabin windows
-  if (!fighter) { const pitch = conc ? 0.55 : 0.533, ww = conc ? 0.16 : 0.24, wh = conc ? 0.2 : 0.34;
+  const winRows = M.dd ? [[0.12, 0.74, 0.42], [0.14, 0.7, 0.88]] : M.hump ? [[0.12, 0.75, 0.42], [0.07, 0.27, 0.95]] : [[0.13, 0.76, conc ? 0.38 : 0.42]];
+  if (!fighter && !tex) { const pitch = conc ? 0.55 : 0.533, ww = conc ? 0.16 : 0.24, wh = conc ? 0.2 : 0.34;
     const rows = M.dd ? [[0.12, 0.74, 0.42], [0.14, 0.7, 0.88]] : M.hump ? [[0.12, 0.75, 0.42], [0.07, 0.27, 0.95]] : [[0.13, 0.76, conc ? 0.38 : 0.42]];
     for (const [t0, t1, h] of rows) for (let x = nx - L * t0; x > nx - L * t1; x -= pitch) { if (Math.abs(x - (M.wingX + M.root * 0.3)) < 1.2 && !conc && Math.random() < 0) continue;
       for (const sgn of [1, -1]) { const ang = Math.PI / 2 + (Math.PI / 2) * (h - 0.5) * 1.15; const a = sgn > 0 ? Math.PI - ang : Math.PI + ang;
@@ -150,6 +157,8 @@ export function buildAircraft(spec) {
     box(B, 'wing' + side, 'nacelle', [x0 - 5.6, sg * 2.8, R * 1.0], [11.5, 3.3, 0.9]);
     (info.engines ||= []).push({ node: 'wing' + side, p: [x0 - 12.6, sg * 2.8, R * 1.1] }); }
   if (fighter) (info.engines ||= []).push({ node: 'fuseR', p: [tx - 0.5, 0, 0] });
+  if (!fighter && !conc) { const fx = M.wingX + M.root * 0.75, fl = M.root * 1.7, fz = R * 0.62;
+    loft(B, () => 'fuseF', () => 'belly', [[fx + 0.01, 0.05, 0.05, fz], [fx - fl * 0.08, R * 0.55, R * 0.32, fz], [fx - fl * 0.3, R * 0.72, R * 0.42, fz], [fx - fl * 0.75, R * 0.66, R * 0.38, fz], [fx - fl, 0.05, 0.05, fz - R * 0.1]], 24); }
   // ---------------- tail
   const htz = conc ? 0 : (fighter ? 0 : -R * 0.15), hsw = Math.tan(((M.sweep || 0) + 4) * D2R);
   if (M.hspan) for (const sg of [1, -1]) { const side = sg > 0 ? 'R' : 'L', rx = tx + M.hchord * (fighter ? 1.0 : 2.0), ry = fighter ? R * 1.0 : rAt(rx)[0] * 0.7;
@@ -168,8 +177,8 @@ export function buildAircraft(spec) {
     const tip = add(add(base, scl(up, M.vh)), [-M.vh * vsw, 0, 0]);
     const thick = norm(cross(up, [1, 0, 0]));
     const Fv = { rootLE: base, tipLE: tip, rootCh, tipCh, thick, th: 0.11, nS: 2 };
-    panel(B, 'fin', 'livery', { ...Fv, c0: 0, c1: fighter ? 1 : 0.7 });
-    if (!fighter) { panel(B, 'rudder', 'livery', { ...Fv, c0: 0.7, c1: 1, s0: 0.03, s1: 0.97 });
+    panel(B, 'fin', tex ? 'tailtex' : 'livery', { ...Fv, c0: 0, c1: fighter ? 1 : 0.7 });
+    if (!fighter) { panel(B, 'rudder', tex ? 'tailtex' : 'livery', { ...Fv, c0: 0.7, c1: 1, s0: 0.03, s1: 0.97 });
       const a = add(lerp3(base, tip, 0.03), [-0.7 * (rootCh + (tipCh - rootCh) * 0.03), 0, 0]), b = add(lerp3(base, tip, 0.97), [-0.7 * (rootCh + (tipCh - rootCh) * 0.97), 0, 0]);
       info.hinges.rudder = { o: a, axis: norm(sub(b, a)) }; (B.nodes.rudder ||= { prims: {} }).origin = a; }
     info.lights.tail = add(tip, [-tipCh, 0, 0]); }
@@ -192,7 +201,8 @@ export function buildAircraft(spec) {
     front: pick(['fuseF']), rear: pick(['fuseR', 'hstab', 'elevL', 'elevR', 'fin', 'rudder']),
     wingL: pick(['wingL', 'flapL', 'ailL', 'spoilL', 'elevonL', ...engNames('L')]), wingR: pick(['wingR', 'flapR', 'ailR', 'spoilR', 'elevonR', ...engNames('R')]), gear: pick(['gear']) };
   info.nodeNames = Object.keys(B.nodes);
-  return { url: toGltf(B, spec), info };
+  const texData = tex ? { secs, N, winRows, split, lv: LV } : null;
+  return { url: toGltf(B, spec, texData, LV), info };
 }
 // tyre: torus-ish cylinder with axle along y, hub discs on both sides
 function wheel(B, c, r, w, seg = 22) {
@@ -204,15 +214,124 @@ function wheel(B, c, r, w, seg = 22) {
     for (const sy of [-w / 2, w / 2]) B.tri('gear', 'hub', [c[0], c[1] + sy * 0.9, c[2]], P([sy, r * 0.62], a0), P([sy, r * 0.62], a1)); }
   B.end();
 }
-const MATS = (M) => ({
-  paint: [...M.color, 1, 0.1, 0.38], livery: [...M.stripe, 1, 0.15, 0.35], cheat: [...M.stripe, 1, 0.15, 0.35], belly: [0.72, 0.74, 0.77, 1, 0.25, 0.4],
+const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+const MATS = (M, LV) => ({
+  paint: [...M.color, 1, 0.1, 0.38], livery: LV ? [...hex(LV.tail[0] === '#ffffff' ? LV.tc : LV.tail[0]), 1, 0.15, 0.35] : [...M.stripe, 1, 0.15, 0.35], cheat: [...M.stripe, 1, 0.15, 0.35], belly: [0.72, 0.74, 0.77, 1, 0.25, 0.4],
   glass: [0.03, 0.05, 0.08, 1, 0.6, 0.08], window: [0.05, 0.07, 0.1, 1, 0.5, 0.12], canopy: [0.55, 0.42, 0.12, 1, 0.9, 0.05],
   flapc: [M.color[0] * 0.9, M.color[1] * 0.9, M.color[2] * 0.92, 1, 0.12, 0.4],
-  nacelle: [0.92, 0.92, 0.93, 1, 0.3, 0.3], lip: [0.82, 0.83, 0.86, 1, 0.95, 0.18], nozzle: [0.32, 0.31, 0.3, 1, 0.85, 0.42], fan: [0.09, 0.09, 0.1, 1, 0.7, 0.35], spinner: [0.25, 0.25, 0.27, 1, 0.9, 0.25],
+  nacelle: LV ? [...hex(LV.ec), 1, 0.3, 0.3] : [0.92, 0.92, 0.93, 1, 0.3, 0.3], lip: [0.82, 0.83, 0.86, 1, 0.95, 0.18], nozzle: [0.32, 0.31, 0.3, 1, 0.85, 0.42], fan: [0.09, 0.09, 0.1, 1, 0.7, 0.35], spinner: [0.25, 0.25, 0.27, 1, 0.9, 0.25],
   strut: [0.78, 0.79, 0.8, 1, 0.9, 0.3], tire: [0.05, 0.05, 0.05, 1, 0, 0.85], hub: [0.6, 0.6, 0.62, 1, 0.9, 0.3],
+  skin: [1, 1, 1, 1, 0.12, 0.32], tailtex: [1, 1, 1, 1, 0.15, 0.3],
 });
-function toGltf(B, spec) {
-  const mats = MATS(spec.model), matNames = Object.keys(mats);
+
+// Fan-made airline liveries (not affiliated with any airline). Colours approximate each carrier's scheme; emblems are simplified.
+export const LIVERIES = [
+  { id: 'qantas', name: 'Qantas', title: 'QANTAS', tc: '#e40000', body: '#ffffff', belly: '#c9ccd1', cheat: null, tail: ['#e40000', '#e40000'], tstyle: 'solid', emblem: 'kangaroo', ec: '#f2f2f2' },
+  { id: 'virgin', name: 'Virgin Australia', title: 'virgin australia', tc: '#8b1538', body: '#ffffff', belly: '#ffffff', cheat: null, tail: ['#5b0f3a', '#c8102e'], tstyle: 'gradient', emblem: 'v', ec: '#5b0f3a', script: true },
+  { id: 'jetstar', name: 'Jetstar', title: 'Jetstar', tc: '#ff5f00', body: '#f4f4f4', belly: '#bfc3c8', cheat: null, tail: ['#ff5f00', '#ff8a00'], tstyle: 'gradient', emblem: 'star', ec: '#ff5f00', script: true },
+  { id: 'emirates', name: 'Emirates', title: 'Emirates', tc: '#d71a21', body: '#ffffff', belly: '#ffffff', cheat: null, tail: ['#ffffff', '#ffffff'], tstyle: 'flagUAE', emblem: null, ec: '#ffffff', gold: true },
+  { id: 'singapore', name: 'Singapore Airlines', title: 'SINGAPORE AIRLINES', tc: '#1d2e6b', body: '#ffffff', belly: '#ffffff', cheat: null, tail: ['#1d2e6b', '#1d2e6b'], tstyle: 'solid', emblem: 'bird', emc: '#f0b323', ec: '#1d2e6b' },
+  { id: 'qatar', name: 'Qatar Airways', title: 'QATAR AIRWAYS', tc: '#5c0632', body: '#ffffff', belly: '#c9ccd1', cheat: null, tail: ['#5c0632', '#5c0632'], tstyle: 'solid', emblem: 'oryx', ec: '#5c0632' },
+  { id: 'ba', name: 'British Airways', title: 'BRITISH AIRWAYS', tc: '#0b1f4b', body: '#ffffff', belly: '#0b1f4b', cheat: null, tail: ['#0b1f4b', '#ffffff'], tstyle: 'chatham', emblem: null, ec: '#0b1f4b', swoosh: '#d40f2a' },
+  { id: 'lufthansa', name: 'Lufthansa', title: 'Lufthansa', tc: '#05164d', body: '#ffffff', belly: '#ffffff', cheat: null, tail: ['#05164d', '#05164d'], tstyle: 'solid', emblem: 'crane', ec: '#05164d' },
+  { id: 'airfrance', name: 'Air France', title: 'AIRFRANCE', tc: '#002157', body: '#ffffff', belly: '#ffffff', cheat: null, tail: ['#ffffff', '#ffffff'], tstyle: 'tricolourDiag', emblem: null, ec: '#ffffff' },
+  { id: 'delta', name: 'Delta Air Lines', title: 'DELTA', tc: '#003366', body: '#ffffff', belly: '#003366', cheat: null, tail: ['#003366', '#003366'], tstyle: 'solid', emblem: 'widget', ec: '#003366' },
+  { id: 'united', name: 'United Airlines', title: 'UNITED', tc: '#0033a0', body: '#ffffff', belly: '#0033a0', cheat: null, tail: ['#0033a0', '#0033a0'], tstyle: 'solid', emblem: 'globe', ec: '#0033a0' },
+  { id: 'american', name: 'American Airlines', title: 'American', tc: '#0078d2', body: '#c9cdd2', belly: '#c9cdd2', cheat: null, tail: ['#ffffff', '#ffffff'], tstyle: 'flagUS', emblem: null, ec: '#c9cdd2' },
+  { id: 'airnz', name: 'Air New Zealand', title: 'AIR NEW ZEALAND', tc: '#000000', body: '#ffffff', belly: '#ffffff', cheat: null, tail: ['#000000', '#000000'], tstyle: 'solid', emblem: 'koru', ec: '#000000' },
+  { id: 'cathay', name: 'Cathay Pacific', title: 'CATHAY PACIFIC', tc: '#006564', body: '#ffffff', belly: '#c9ccd1', cheat: '#006564', tail: ['#006564', '#006564'], tstyle: 'solid', emblem: 'brush', ec: '#006564' },
+  { id: 'tmac', name: 'TMAC Airlines', title: 'TMAC AIRLINES', tc: '#0a6e3c', body: '#ffffff', belly: '#c9ccd1', cheat: '#0a6e3c', tail: ['#0a6e3c', '#15b8a6'], tstyle: 'gradient', emblem: 'custom', ec: '#0a6e3c' },
+  { id: 'jal', name: 'Japan Airlines', title: 'JAPAN AIRLINES', tc: '#555555', body: '#ffffff', belly: '#ffffff', cheat: null, tail: ['#ffffff', '#ffffff'], tstyle: 'solid', emblem: 'tsuru', ec: '#ffffff' },
+];
+
+// custom tail picture chosen by the user on their own device (never uploaded)
+let CUSTOM_TAIL = null;
+export function setCustomTail(img) { CUSTOM_TAIL = img; }
+// ---------------- livery textures
+const css = c => `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`;
+function skinTexture(spec, T, LV) {
+  const M = spec.model, L = M.L, W = 4096, H = 1024, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  const conc = spec.id === 'concorde', st = LV.tc, secs = T.secs, N = T.N;
+  const rzAt = t => secs[Math.min(N, Math.round(t * N))][2];
+  // base: white upper, grey belly with soft edge
+  g.fillStyle = LV.body; g.fillRect(0, 0, W, H);
+  if (LV.belly && LV.belly !== LV.body) { const bw = LV.belly === '#c9ccd1' ? 0.2 : 0.24; g.fillStyle = LV.belly; g.fillRect(0, 0, W, bw * H); g.fillRect(0, (1 - bw) * H, W, bw * H);
+    if (LV.swoosh) { g.fillStyle = LV.swoosh; g.fillRect(0, (bw - 0.008) * H, W, 0.008 * H); g.fillRect(0, (1 - bw) * H, W, 0.008 * H); } }
+  // panel lines and lap joints
+  g.strokeStyle = 'rgba(40,50,60,0.10)'; g.lineWidth = 1.2;
+  for (let x = 0; x < L; x += 2.6) { const px = x / L * W; g.beginPath(); g.moveTo(px, 0); g.lineTo(px, H); g.stroke(); }
+  for (const v of [0.12, 0.36, 0.64, 0.88]) { g.beginPath(); g.moveTo(0, v * H); g.lineTo(W, v * H); g.stroke(); }
+  // sweeping cheatline that rises toward the tail (both sides)
+  const band = (side) => { g.beginPath(); const pts = [];
+    for (let i = 0; i <= 80; i++) { const t = i / 80, rise = Math.pow(Math.max(0, (t - 0.55) / 0.45), 1.6); const c = 0.255 + rise * 0.2, w = 0.012 + rise * 0.06; pts.push([t * W, c, w]); }
+    const Y = (c) => (side > 0 ? 0.5 - c : 0.5 + c) * H; // side>0 right (v<0.5)
+    g.moveTo(pts[0][0], Y(pts[0][1] - pts[0][2])); for (const p of pts) g.lineTo(p[0], Y(p[1] - p[2])); for (const p of pts.slice().reverse()) g.lineTo(p[0], Y(p[1] + p[2])); g.closePath();
+    g.fillStyle = LV.cheat || st; g.fill(); };
+  if (LV.cheat) { const keep = st; band(1); band(-1); } if (!conc) {} else { g.fillStyle = st; g.fillRect(0, (0.5 - 0.19) * H, W, 0.006 * H); g.fillRect(0, (0.5 + 0.185) * H, W, 0.006 * H); }
+  // cabin windows (painted) per row; v from the same angle formula as the geometry
+  const pitch = conc ? 0.55 : 0.533, ww = conc ? 0.16 : 0.24, wh = conc ? 0.2 : 0.34;
+  for (const [t0, t1, h] of T.winRows) for (let x = L * t0; x < L * t1; x += pitch) { const t = x / L, rz = rzAt(t);
+    if (!conc && Math.abs(x - (M.noseX - (M.wingX + M.root * 0.2))) < 0.6) continue;
+    const ang = Math.PI / 2 + (Math.PI / 2) * (h - 0.5) * 1.15;
+    for (const a of [Math.PI - ang, Math.PI + ang]) { const v = a / (2 * Math.PI), pw = ww / L * W, ph = wh / rz / (2 * Math.PI) * H, px = t * W - pw / 2, py = v * H - ph / 2;
+      g.fillStyle = '#1b2430'; g.beginPath(); g.roundRect ? g.roundRect(px, py, pw, ph, pw * 0.45) : g.rect(px, py, pw, ph); g.fill();
+      g.fillStyle = 'rgba(160,190,220,0.25)'; g.fillRect(px + pw * 0.2, py + ph * 0.15, pw * 0.25, ph * 0.3); } }
+  // passenger doors (outline + small window)
+  const doorT = conc ? [0.16, 0.6] : M.dd || M.hump ? [0.11, 0.3, 0.52, 0.72] : spec.id === 'b77w' ? [0.1, 0.3, 0.55, 0.75] : [0.1, 0.77];
+  for (const t of doorT) for (const side of [1, -1]) { const rz = rzAt(t), h = 0.42, ang = Math.PI / 2 + (Math.PI / 2) * (h - 0.5) * 1.15, a = side > 0 ? Math.PI - ang : Math.PI + ang;
+    const v = a / (2 * Math.PI), pw = 1.0 / L * W, ph = 1.95 / rz / (2 * Math.PI) * H, px = t * W - pw / 2, py = v * H - ph * 0.42;
+    g.strokeStyle = 'rgba(60,70,80,0.75)'; g.lineWidth = 2.5; g.beginPath(); g.roundRect ? g.roundRect(px, py, pw, ph, 10) : g.rect(px, py, pw, ph); g.stroke();
+    g.fillStyle = '#1b2430'; g.fillRect(px + pw * 0.35, py + ph * 0.18, pw * 0.3, ph * 0.12); }
+  // titles: metres -> px scale; right side drawn rotated 180deg so it reads correctly from outside
+  const tt = conc ? 0.3 : 0.24, rz = rzAt(tt + 0.08), ppmU = W / L, ppmV = H / (2 * Math.PI * rz), txtH = conc ? 0.7 : Math.min(1.3, rz * 0.55);
+  for (const side of [1, -1]) { const vC = side > 0 ? 0.5 - 0.135 : 0.5 + 0.135;
+    g.save(); g.translate((tt + 0.1) * W, vC * H); g.scale(ppmU, ppmV); if (side > 0) g.rotate(Math.PI);
+    g.font = LV.script ? `italic 700 ${txtH * 1.15}px Georgia, 'Times New Roman', serif` : `800 ${txtH}px "Arial Black", Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = LV.gold ? '#b08d3c' : st; const tw = g.measureText(LV.title).width, maxW = L * 0.33; if (tw > maxW) g.scale(maxW / tw, 1); g.fillText(LV.title, 0, 0); g.restore(); }
+  // subtle grime toward belly/tail
+  const gr = g.createLinearGradient(0.6 * W, 0, W, 0); gr.addColorStop(0, 'rgba(60,60,60,0)'); gr.addColorStop(1, 'rgba(60,60,60,0.08)'); g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  return cv.toDataURL('image/jpeg', 0.9);
+}
+function tailTexture(spec, LV) {
+  const S = 512, cv = document.createElement('canvas'); cv.width = S; cv.height = S; const g = cv.getContext('2d');
+  // texture u = chord (0 LE -> 1 TE) across x; v = span (0 root at top -> 1 tip at bottom)
+  const [c1, c2] = LV.tail;
+  if (LV.tstyle === 'gradient') { const gr = g.createLinearGradient(0, 0, S, S); gr.addColorStop(0, c1); gr.addColorStop(1, c2); g.fillStyle = gr; } else g.fillStyle = c1;
+  g.fillRect(0, 0, S, S);
+  if (LV.tstyle === 'flagUAE') { const bands = ['#00732f', '#ffffff', '#000000']; g.fillStyle = '#ffffff'; g.fillRect(0, 0, S, S);
+    for (let i = 0; i < 3; i++) { g.fillStyle = bands[i]; g.fillRect(S * 0.15, S * (0.08 + i * 0.12), S * 0.85, S * 0.12); } g.fillStyle = '#ff0000'; g.fillRect(0, S * 0.08, S * 0.15, S * 0.36); }
+  if (LV.tstyle === 'flagUS') { for (let i = 0; i < 9; i++) { g.fillStyle = i % 2 ? '#ffffff' : '#c8102e'; g.fillRect(S * (0.25 + i * 0.075), 0, S * 0.075, S); } g.fillStyle = '#0078d2'; g.fillRect(0, S * 0.4, S * 0.4, S * 0.6); }
+  if (LV.tstyle === 'tricolourDiag') { g.save(); g.translate(S * 0.5, S * 0.5); g.rotate(-0.5); const cs = ['#002157', '#ffffff', '#ed2939']; for (let i = 0; i < 3; i++) { g.fillStyle = cs[i]; g.fillRect(-S + i * S * 0.14 + S * 0.25, -S, S * 0.1, S * 2); } g.restore(); }
+  if (LV.tstyle === 'chatham') { g.fillStyle = '#ffffff'; g.fillRect(0, 0, S, S); g.save(); g.translate(S * 0.5, S * 0.5); g.rotate(0.35);
+    const cs = ['#0b1f4b', '#ffffff', '#d40f2a', '#ffffff', '#0b1f4b']; for (let i = 0; i < 5; i++) { g.fillStyle = cs[i]; g.fillRect(-S, -S * 0.45 + i * S * 0.18, S * 2, S * 0.17); } g.restore(); }
+  const cx = S * 0.45, cy = S * 0.55, r = S * 0.22, fg = LV.emc || '#ffffff'; g.fillStyle = fg; g.strokeStyle = fg; g.lineWidth = S * 0.025; g.lineCap = 'round';
+  const E = LV.emblem;
+  if (E === 'kangaroo') { g.save(); g.translate(cx, cy); g.scale(r / 100, r / 100); g.beginPath(); // stylised leaping kangaroo silhouette
+    g.moveTo(-95, 55); g.quadraticCurveTo(-40, 20, -10, 25); g.quadraticCurveTo(10, -10, 40, -30); g.lineTo(55, -70); g.lineTo(62, -58); g.lineTo(60, -35); g.quadraticCurveTo(80, -30, 85, -15); g.lineTo(60, -12);
+    g.quadraticCurveTo(50, 10, 30, 25); g.lineTo(55, 60); g.lineTo(40, 62); g.lineTo(10, 38); g.quadraticCurveTo(-30, 50, -95, 55); g.fill(); g.restore(); }
+  else if (E === 'star') { g.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.42 : r; g.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); } g.closePath(); g.fill(); }
+  else if (E === 'bird') { g.beginPath(); g.moveTo(cx - r, cy + r * 0.3); g.quadraticCurveTo(cx - r * 0.2, cy - r * 0.2, cx + r * 0.2, cy - r); g.quadraticCurveTo(cx + r * 0.1, cy - r * 0.1, cx + r, cy - r * 0.1); g.quadraticCurveTo(cx + r * 0.1, cy + r * 0.1, cx - r, cy + r * 0.3); g.fill(); }
+  else if (E === 'oryx') { g.beginPath(); g.ellipse(cx, cy + r * 0.2, r * 0.7, r * 0.35, 0, 0, Math.PI * 2); g.fill(); g.beginPath(); g.moveTo(cx + r * 0.5, cy); g.lineTo(cx + r * 0.75, cy - r * 0.35); g.lineTo(cx + r * 0.2, cy - r * 1.3); g.stroke();
+    g.beginPath(); g.moveTo(cx + r * 0.75, cy - r * 0.35); g.lineTo(cx + r * 0.35, cy - r * 1.35); g.stroke(); for (const dx of [-0.5, -0.3, 0.3, 0.5]) { g.beginPath(); g.moveTo(cx + dx * r, cy + r * 0.4); g.lineTo(cx + dx * r, cy + r * 1.0); g.stroke(); } }
+  else if (E === 'crane') { g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.moveTo(cx - r * 0.7, cy + r * 0.1); g.lineTo(cx + r * 0.1, cy - r * 0.15); g.lineTo(cx + r * 0.75, cy - r * 0.55); g.moveTo(cx + r * 0.1, cy - r * 0.15); g.lineTo(cx - r * 0.2, cy - r * 0.7); g.moveTo(cx + r * 0.1, cy - r * 0.15); g.lineTo(cx + r * 0.2, cy + r * 0.6); g.stroke(); }
+  else if (E === 'widget') { g.fillStyle = '#e01933'; g.beginPath(); g.moveTo(cx, cy - r); g.lineTo(cx + r * 0.95, cy + r * 0.7); g.lineTo(cx - r * 0.95, cy + r * 0.7); g.closePath(); g.fill(); g.fillStyle = '#9b1027'; g.beginPath(); g.moveTo(cx, cy - r); g.lineTo(cx + r * 0.95, cy + r * 0.7); g.lineTo(cx, cy + r * 0.25); g.closePath(); g.fill(); }
+  else if (E === 'globe') { g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke(); for (const k of [0.45, 0.85]) { g.beginPath(); g.ellipse(cx, cy, r * k, r, 0, 0, Math.PI * 2); g.stroke(); } for (const k of [-0.5, 0, 0.5]) { const w = Math.sqrt(1 - k * k) * r; g.beginPath(); g.moveTo(cx - w, cy + k * r); g.lineTo(cx + w, cy + k * r); g.stroke(); } }
+  else if (E === 'koru') { g.lineWidth = S * 0.04; g.beginPath(); for (let a = 0; a < Math.PI * 3.2; a += 0.05) { const rr = r * (1 - a / (Math.PI * 3.6)); g.lineTo(cx + Math.cos(a + 1.5) * rr, cy + Math.sin(a + 1.5) * rr); } g.stroke(); }
+  else if (E === 'brush') { g.lineWidth = S * 0.05; g.beginPath(); g.moveTo(cx - r, cy + r * 0.4); g.quadraticCurveTo(cx, cy - r * 0.2, cx + r, cy - r * 0.6); g.stroke(); g.lineWidth = S * 0.03; g.beginPath(); g.moveTo(cx - r * 0.6, cy + r * 0.8); g.quadraticCurveTo(cx + r * 0.2, cy + r * 0.2, cx + r * 0.9, cy - r * 0.1); g.stroke(); }
+  else if (E === 'tsuru') { g.fillStyle = '#c8102e'; g.beginPath(); g.arc(cx, cy, r * 1.05, 0, Math.PI * 2); g.fill(); g.strokeStyle = '#ffffff'; g.lineWidth = S * 0.02; g.beginPath(); g.arc(cx, cy, r * 0.75, Math.PI * 0.8, Math.PI * 2.2); g.stroke(); g.beginPath(); g.arc(cx + r * 0.1, cy - r * 0.55, r * 0.15, 0, Math.PI * 2); g.stroke(); }
+  else if (E === 'custom') { const rr = r * 1.35;
+    if (CUSTOM_TAIL) { g.save(); g.beginPath(); g.arc(cx, cy, rr, 0, Math.PI * 2); g.clip(); const iw = CUSTOM_TAIL.width, ih = CUSTOM_TAIL.height, sc = Math.max(2 * rr / iw, 2 * rr / ih);
+      // texture v runs root->tip downward on the canvas, so flip vertically to show the picture upright on the fin
+      g.translate(cx, cy); g.scale(1, -1); g.drawImage(CUSTOM_TAIL, -iw * sc / 2, -ih * sc / 2, iw * sc, ih * sc); g.restore(); }
+    else { g.font = `900 ${rr * 1.3}px "Arial Black", Arial, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.save(); g.translate(cx, cy); g.scale(1, -1); g.fillText('T', 0, 0); g.restore(); }
+    g.lineWidth = S * 0.03; g.beginPath(); g.arc(cx, cy, rr, 0, Math.PI * 2); g.stroke(); }
+  else if (E === 'v') { g.font = `italic 700 ${r * 1.6}px Georgia, serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('V', cx, cy); }
+  const gr = g.createLinearGradient(0, 0, S, S); gr.addColorStop(0, 'rgba(255,255,255,0.10)'); gr.addColorStop(1, 'rgba(0,0,0,0.10)'); g.fillStyle = gr; g.fillRect(0, 0, S, S);
+  return cv.toDataURL('image/png');
+}
+function toGltf(B, spec, texData, LV) {
+  const mats = MATS(spec.model, spec.id === 'f35' ? null : LV), matNames = Object.keys(mats);
+  const images = [], textures = [], texOf = {};
+  if (texData) { images.push({ uri: skinTexture(spec, texData, texData.lv) }, { uri: tailTexture(spec, texData.lv) }); textures.push({ source: 0, sampler: 0 }, { source: 1, sampler: 0 }); texOf.skin = 0; texOf.tailtex = 1; }
   const bufs = [], accessors = [], views = [], meshes = []; let off = 0;
   const pushBuf = (arr, target) => { const b = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength); bufs.push(b); const pad = (4 - b.length % 4) % 4; if (pad) bufs.push(new Uint8Array(pad));
     views.push({ buffer: 0, byteOffset: off, byteLength: b.length, target }); off += b.length + pad; return views.length - 1; };
@@ -231,7 +350,10 @@ function toGltf(B, spec) {
         for (let c = 0; c < 3; c++) { P[idx + c] = gp[c]; Nn[idx + c] = gn[c]; mn[c] = Math.min(mn[c], gp[c]); mx[c] = Math.max(mx[c], gp[c]); } }); });
       const pv = pushBuf(P, 34962), nv = pushBuf(Nn, 34962);
       accessors.push({ bufferView: pv, componentType: 5126, count: n, type: 'VEC3', min: mn, max: mx }); accessors.push({ bufferView: nv, componentType: 5126, count: n, type: 'VEC3' });
-      prims.push({ attributes: { POSITION: accessors.length - 2, NORMAL: accessors.length - 1 }, material: matNames.indexOf(mat) }); }
+      const attrs = { POSITION: accessors.length - 2, NORMAL: accessors.length - 1 };
+      if (texOf[mat] !== undefined && tris[0].uv) { const UV = new Float32Array(n * 2); tris.forEach((t, i) => t.uv && t.uv.forEach((q, j) => { UV[(i * 3 + j) * 2] = q[0]; UV[(i * 3 + j) * 2 + 1] = q[1]; }));
+        accessors.push({ bufferView: pushBuf(UV, 34962), componentType: 5126, count: n, type: 'VEC2' }); attrs.TEXCOORD_0 = accessors.length - 1; }
+      prims.push({ attributes: attrs, material: matNames.indexOf(mat) }); }
     if (!prims.length) continue;
     meshes.push({ primitives: prims }); nodes.push({ name, mesh: meshes.length - 1, translation: G(o) }); nodes[0].children.push(nodes.length - 1);
   }
@@ -239,6 +361,7 @@ function toGltf(B, spec) {
   let bin = ''; for (let i = 0; i < total.length; i += 0x8000) bin += String.fromCharCode.apply(null, total.subarray(i, i + 0x8000));
   const gltf = { asset: { version: '2.0', generator: 'skyglobe' }, scene: 0, scenes: [{ nodes: [0] }], nodes, meshes, accessors, bufferViews: views,
     buffers: [{ byteLength: off, uri: 'data:application/octet-stream;base64,' + btoa(bin) }],
-    materials: matNames.map(nm => { const m = mats[nm]; return { name: nm, pbrMetallicRoughness: { baseColorFactor: m.slice(0, 4), metallicFactor: m[4], roughnessFactor: m[5] }, doubleSided: true }; }) };
+    materials: matNames.map(nm => { const m = mats[nm]; const pbr = { baseColorFactor: m.slice(0, 4), metallicFactor: m[4], roughnessFactor: m[5] }; if (texOf[nm] !== undefined) pbr.baseColorTexture = { index: texOf[nm] }; return { name: nm, pbrMetallicRoughness: pbr, doubleSided: true }; }) };
+  if (images.length) { gltf.images = images; gltf.textures = textures; gltf.samplers = [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 10497 }]; }
   return URL.createObjectURL(new Blob([JSON.stringify(gltf)], { type: 'model/gltf+json' }));
 }
