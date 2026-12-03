@@ -3,14 +3,15 @@ export function drawHUD(cv, o, ac, ap, extra) {
   const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const s = ac.spec, PW = 430, PH = 330, x0 = 16, y0 = H - PH - 16;
+  const S = Math.max(0.5, Math.min(1, W / 1500, H / 1100)); g.scale(S, S); const Wv = W / S, Hv = H / S;
+  const s = ac.spec, PW = 430, PH = 330, x0 = 16, y0 = Hv - PH - 16;
   // panel bg
-  g.fillStyle = 'rgba(8,10,14,0.1)'; rr(g, x0, y0, PW + 300, PH, 10); g.fill();
+  /* no panel background */ g.shadowColor = 'rgba(0,0,0,0.85)'; g.shadowBlur = 3;
   // ---- attitude
   const cx = x0 + 215, cy = y0 + 150, R = 110;
   g.save(); g.beginPath(); rr(g, cx - R, cy - R, 2 * R, 2 * R, 8); g.clip();
   g.translate(cx, cy); g.rotate(-o.roll * Math.PI / 180); const ppd = 4.2; g.translate(0, o.pitch * ppd);
-  g.fillStyle = '#2f74c8'; g.fillRect(-400, -800, 800, 800); g.fillStyle = '#8a5a2b'; g.fillRect(-400, 0, 800, 800);
+  g.fillStyle = 'rgba(47,116,200,0.28)'; g.fillRect(-400, -800, 800, 800); g.fillStyle = 'rgba(138,90,43,0.28)'; g.fillRect(-400, 0, 800, 800);
   g.strokeStyle = '#fff'; g.fillStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(-400, 0); g.lineTo(400, 0); g.stroke();
   g.font = '11px ui-monospace,monospace'; g.textAlign = 'center';
   for (let p = -90; p <= 90; p += 2.5) { if (!p) continue; const y = -p * ppd, w = p % 10 === 0 ? 50 : p % 5 === 0 ? 26 : 12; g.beginPath(); g.moveTo(-w / 2, y); g.lineTo(w / 2, y); g.stroke(); if (p % 10 === 0) { g.fillText(Math.abs(p), -w / 2 - 14, y + 4); g.fillText(Math.abs(p), w / 2 + 14, y + 4); } }
@@ -29,10 +30,10 @@ export function drawHUD(cv, o, ac, ap, extra) {
   // ---- alt tape
   tape(g, x0 + PW - 82, cy - 120, 70, 240, o.alt, 100, 0.4, true, s, o);
   // VSI
-  const vx = x0 + PW - 8, vsC = Math.max(-6000, Math.min(6000, o.vs)); g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(vx - 4, cy - 110, 10, 220);
+  const vx = x0 + PW - 8, vsC = Math.max(-6000, Math.min(6000, o.vs)); g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(vx - 4, cy - 110, 10, 220);
   g.strokeStyle = '#3cff9a'; g.lineWidth = 3; g.beginPath(); g.moveTo(vx - 4, cy); g.lineTo(vx + 6, cy - Math.sign(vsC) * Math.sqrt(Math.abs(vsC) / 6000) * 105); g.stroke();
   // heading
-  const hy = y0 + PH - 40; g.save(); g.beginPath(); g.rect(cx - 150, hy - 4, 300, 34); g.clip(); g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(cx - 150, hy - 4, 300, 34);
+  const hy = y0 + PH - 40; g.save(); g.beginPath(); g.rect(cx - 150, hy - 4, 300, 34); g.clip(); g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(cx - 150, hy - 4, 300, 34);
   g.strokeStyle = '#fff'; g.fillStyle = '#fff'; g.font = '12px ui-monospace,monospace';
   for (let h = Math.floor(o.hdg) - 40; h <= o.hdg + 40; h++) { if (h % 5) continue; const x = cx + (h - o.hdg) * 3.6; g.beginPath(); g.moveTo(x, hy); g.lineTo(x, hy + (h % 10 ? 5 : 9)); g.stroke();
     if (h % 10 === 0) { const hh = ((h % 360) + 360) % 360; g.fillText({ 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[hh] || String(hh / 10).padStart(2, '0'), x, hy + 22); } }
@@ -71,7 +72,7 @@ function angDiff(a, b) { return ((a - b + 540) % 360) - 180; }
 function bar(g, x, y, w, v) { g.fillStyle = '#223'; g.fillRect(x, y, w, 6); g.fillStyle = '#3cff9a'; g.fillRect(x, y, w * v, 6); }
 function rr(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
 function tape(g, x, y, w, h, val, step, pxPer, right, s, o) {
-  g.save(); g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(x, y, w, h); g.beginPath(); g.rect(x, y, w, h); g.clip();
+  g.save(); g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(x, y, w, h); g.beginPath(); g.rect(x, y, w, h); g.clip();
   const cy = y + h / 2; g.strokeStyle = '#fff'; g.fillStyle = '#fff'; g.font = '12px ui-monospace,monospace'; g.textAlign = right ? 'left' : 'right'; g.lineWidth = 1.5;
   const range = h / 2 / pxPer, sub = step / 2;
   if (!right) { // speed bands

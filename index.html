@@ -19,6 +19,8 @@
   select,input[type=text],input[type=password],input[type=number]{width:100%;box-sizing:border-box;background:#141a22;color:#e8edf3;border:1px solid #2a3340;border-radius:7px;padding:8px 10px;font-size:13px}
   .row{display:flex;gap:8px;align-items:center} .row>*{flex:1}
   .hidden{display:none!important}
+  body.nohud #hud{display:none!important}
+  @media (max-width:1300px){#help{transform:scale(.78);transform-origin:top right}}
   #searchRes div{padding:6px 8px;font-size:12px;cursor:pointer;border-bottom:1px solid #1c232d} #searchRes div:hover{background:#1c2633}
   #toast{position:absolute;top:64px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.7);padding:9px 16px;border-radius:8px;font-size:14px;opacity:0;transition:opacity .4s;pointer-events:none;z-index:7}
   #loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:8;font-size:16px;flex-direction:column;gap:14px}
@@ -34,7 +36,7 @@
 <body>
 <div id="globe"></div>
 <canvas id="hud"></canvas>
-<div id="topbar"><button class="btn" id="menuBtn">☰ Menu (Esc)</button><span id="status">Sydney, Australia</span></div>
+<div id="topbar"><button class="btn" id="menuBtn">☰ Menu (Esc)</button><button class="btn" id="hudBtn" onclick="document.body.classList.toggle('nohud');this.textContent=document.body.classList.contains('nohud')?'Show instruments':'Hide instruments'">Hide instruments</button><span id="status">Sydney, Australia</span></div>
 <div id="fps"></div>
 <div id="toast"></div>
 <div id="panel">
@@ -60,5 +62,5 @@
 <div id="help"><div class="ht">CONTROLS</div><kbd>↓ / ↑</kbd><span>pull up / push down</span><kbd>← / →</kbd><span>bank left / right</span><kbd>Q / E</kbd><span>rudder / steer on ground</span><kbd>Shift / Ctrl</kbd><span>throttle up / down</span><kbd>Backspace</kbd><span>throttle idle</span><kbd>T (hold)</kbd><span>reverse thrust</span><kbd>G</kbd><span>landing gear up / down</span><kbd>F / V</kbd><span>flaps extend / retract</span><kbd>/</kbd><span>spoilers / speedbrake</span><kbd>Space</kbd><span>wheel brakes (hold)</span><kbd>P</kbd><span>parking brake</span><kbd>Z</kbd><span>autopilot on / off</span><kbd>[ ]</kbd><span>autopilot heading</span><kbd>; '</kbd><span>autopilot altitude</span><kbd>X  ,  .</kbd><span>autothrottle / speed</span><kbd>L</kbd><span>ILS approach + autoland</span><kbd>K</kbd><span>flight assist on / off</span><kbd>1 2 3 4</kbd><span>cockpit · chase · orbit · flyby</span><kbd>Mouse drag</kbd><span>look around</span><kbd>Wheel</kbd><span>zoom</span><kbd>R</kbd><span>restart</span><kbd>M</kbd><span>mute</span><kbd>Esc</kbd><span>menu</span><kbd>I</kbd><span>hide this legend</span></div>
 <div id="crash" class="hidden"><h2>CRASH</h2><div id="crashWhy"></div><div style="margin-top:10px;opacity:.75">Press R to restart · Esc for menu</div></div>
 <div id="loading"><div class="spin"></div><div id="loadTxt">Loading the world…</div></div>
-<script type="module" src="js/main.js"></script>
+<script type="module" src="js/main.js?v=3"></script>
 </body></html>
