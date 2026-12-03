@@ -5,7 +5,7 @@ import { createViewer, Airports, Buildings, Weather } from './world.js';
 import { buildAircraft } from './models.js';
 import { drawHUD } from './hud.js';
 import { Audio } from './audio.js';
-import { haversine, bearing, destPoint, D2R, R2D, qrot, scl, add, sub, dot, norm, cross, ecefToGeodetic } from './geo.js';
+import { haversine, bearing, destPoint, D2R, R2D, qrot, qmul, qnorm, scl, add, sub, dot, norm, cross, ecefToGeodetic } from './geo.js';
 const C = window.Cesium, $ = s => document.querySelector(s);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), angDiff = (a, b) => ((a - b + 540) % 360) - 180;
 
@@ -46,6 +46,13 @@ $('#startBtn').onclick = () => { audio.start(); start(); };
 $('#gkey').value = localStorage.gkey || '';
 $('#gkeyBtn').onclick = async () => { const k = $('#gkey').value.trim(); localStorage.gkey = k; if (!k) { buildings.disableGoogle(); airports.setGoogle(false); setGeoOffset(0); toast('Google 3D off — using OpenStreetMap buildings'); return; }
   toast('Loading Google Photorealistic 3D…'); const ok = await buildings.enableGoogle(k); airports.setGoogle(ok); if (ok && ac) spawn(lastLoc()); toast(ok ? 'Google Photorealistic 3D enabled' : 'Google 3D failed — check key / Map Tiles API enabled'); };
+function setGfx(v) { try { localStorage.gfx = v; } catch (_) {}
+  const dpr = devicePixelRatio || 1, cfg = { med: [1, 10, 2048, 2], high: [Math.min(dpr, 1.5), 6, 4096, 1.6], ultra: [dpr, 3, 4096, 1.2] }[v] || [1, 10, 2048, 2];
+  viewer.useBrowserRecommendedResolution = true; viewer.resolutionScale = cfg[0]; // CSS px x scale (dpr = full Retina)
+  buildings.sse = cfg[1]; if (buildings.google) buildings.google.maximumScreenSpaceError = cfg[1];
+  viewer.shadowMap.size = cfg[2]; scene.globe.maximumScreenSpaceError = cfg[3]; }
+$('#gfx').value = (() => { try { return localStorage.gfx || 'high'; } catch (_) { return 'high'; } })(); if (/iPad|iPhone|Android/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform))) $('#gfx').value = localStorage.gfx || 'med';
+setGfx($('#gfx').value); $('#gfx').onchange = e => setGfx(e.target.value);
 $('#timeSel').onchange = e => setTime(e.target.value);
 $('#wxSel').onchange = e => setWx(e.target.value);
 $('#searchBox').onkeydown = e => { if (e.key !== 'Enter') return; const r = airports.search(e.target.value); const box = $('#searchRes'); box.innerHTML = '';
@@ -113,25 +120,73 @@ async function calibrateGoogle(lat, lon) {
   return 22; // fallback ~ Sydney geoid undulation
 }
 async function start() { spawn(LOCS.find(l => l.id === locSel.value)); }
+let modelUrl = null, modelInfo = null, lights = null, debris = [];
 async function loadModel(spec) {
   if (model) { scene.primitives.remove(model); model = null; }
-  const url = buildAircraft(spec);
-  model = await C.Model.fromGltfAsync({ url, shadows: C.ShadowMode.ENABLED, minimumPixelSize: 0, forwardAxis: C.Axis.X, upAxis: C.Axis.Y });
+  clearDebris();
+  const built = buildAircraft(spec); modelUrl = built.url; modelInfo = built.info;
+  model = await C.Model.fromGltfAsync({ url: modelUrl, shadows: C.ShadowMode.ENABLED, minimumPixelSize: 0, forwardAxis: C.Axis.X, upAxis: C.Axis.Y });
   scene.primitives.add(model); modelSpec = spec;
+  if (!lights) lights = scene.primitives.add(new C.PointPrimitiveCollection({ blendOption: C.BlendOption.TRANSLUCENT }));
+  lights.removeAll(); const L = modelInfo.lights, sc = new C.NearFarScalar(30, 1.6, 20000, 0.35);
+  const mk = (key, col, size, p) => ({ key, p: p || L[key], prim: lights.add({ pixelSize: size, color: col, scaleByDistance: sc, show: false }) });
+  modelInfo.lp = [mk('tipL', C.Color.fromCssColorString('#ff2a2a'), 7), mk('tipR', C.Color.fromCssColorString('#2aff5a'), 7), mk('tail', C.Color.WHITE, 6),
+    mk('beaconT', C.Color.RED, 8), mk('beaconB', C.Color.RED, 8), mk('strL', C.Color.WHITE, 12, L.tipL), mk('strR', C.Color.WHITE, 12, L.tipR),
+    mk('landL', C.Color.fromCssColorString('#fffbe6'), 14, L.landL || L.tipL), mk('landR', C.Color.fromCssColorString('#fffbe6'), 14, L.landR || L.tipR),
+    ...(modelInfo.engines || []).map((e, i) => mk('ab' + i, C.Color.fromCssColorString('#ffb347').withAlpha(0.9), 22, e.p))];
 }
-// ---------- crash fx
-function clearFx() { fx.forEach(p => scene.primitives.remove(p)); fx = []; }
+// ---------- crash: break-apart debris, fireball, smoke column, splash
+function clearFx() { fx.forEach(p => scene.primitives.remove(p)); fx = []; clearDebris(); }
+function clearDebris() { debris.forEach(d => { scene.primitives.remove(d.model); if (d.fire) scene.primitives.remove(d.fire); }); debris = []; }
+function puffImage() { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return cv; }
+const PUFF = puffImage();
+function particles(mm, o) { return scene.primitives.add(new C.ParticleSystem({ image: PUFF, modelMatrix: mm, lifetime: o.lifetime ?? 900, loop: o.loop ?? true, ...o,
+  updateCallback: (p, dt) => { const up = C.Cartesian3.normalize(p.position, new C.Cartesian3()); C.Cartesian3.multiplyByScalar(up, (o.lift ?? 4) * dt, up); C.Cartesian3.add(p.velocity, up, p.velocity); C.Cartesian3.multiplyByScalar(p.velocity, 1 - (o.drag ?? 0.3) * dt, p.velocity); } })); }
 function crashFx() {
-  const pos = new C.Cartesian3(...ac.pos), mm = C.Transforms.eastNorthUpToFixedFrame(pos);
-  const mk = (col1, col2, rate, life, size, speed) => { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, '#fff'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-    return scene.primitives.add(new C.ParticleSystem({ image: cv, startColor: col1, endColor: col2, startScale: 1, endScale: 6, minimumParticleLife: life * 0.6, maximumParticleLife: life, minimumSpeed: speed * 0.5, maximumSpeed: speed, imageSize: new C.Cartesian2(size, size), emissionRate: rate, emitter: new C.CircleEmitter(ac.spec.b / 4), modelMatrix: mm, lifetime: 600,
-      updateCallback: (p, dt) => { const up = C.Cartesian3.normalize(p.position, new C.Cartesian3()); C.Cartesian3.multiplyByScalar(up, 4 * dt, up); C.Cartesian3.add(p.velocity, up, p.velocity); } })); };
-  fx.push(mk(C.Color.fromCssColorString('#ffcf6a').withAlpha(0.9), C.Color.fromCssColorString('#ff3a00').withAlpha(0), 120, 1.6, 14, 8));
-  fx.push(mk(C.Color.fromCssColorString('#3a3632').withAlpha(0.7), C.Color.fromCssColorString('#8a8580').withAlpha(0), 40, 14, 30, 6));
-  // fireball burst
-  const burst = scene.primitives.add(new C.ParticleSystem({ image: fx[0]._image ?? undefined, startColor: C.Color.ORANGE.withAlpha(1), endColor: C.Color.RED.withAlpha(0), startScale: 2, endScale: 14, minimumParticleLife: 0.8, maximumParticleLife: 2, minimumSpeed: 15, maximumSpeed: 45, imageSize: new C.Cartesian2(20, 20), emissionRate: 0, bursts: [new C.ParticleBurst({ time: 0, minimum: 300, maximum: 400 })], emitter: new C.SphereEmitter(ac.spec.b / 3), modelMatrix: mm, lifetime: 3, loop: false }));
-  fx.push(burst);
+  const P = ac.crashPos || ac.pos, pos = new C.Cartesian3(...P), mm = C.Transforms.eastNorthUpToFixedFrame(pos);
+  const g = ecefToGeodetic(P), water = (heightAt(g[0] * R2D, g[1] * R2D) ?? 1) - getGeoOffset() < 0.6;
+  const v = ac.crashVel || [0, 0, 0], spd = Math.hypot(...v), size = ac.spec.b;
+  look.shake = Math.min(3, 0.6 + spd / 60);
+  if (water) { // splash: tall white plume + spray ring
+    fx.push(particles(mm, { startColor: C.Color.WHITE.withAlpha(0.95), endColor: C.Color.fromCssColorString('#cfe4ee').withAlpha(0), startScale: 2, endScale: 10, minimumParticleLife: 1.5, maximumParticleLife: 4, minimumSpeed: 10, maximumSpeed: 25 + spd * 0.3, imageSize: new C.Cartesian2(size * 0.4, size * 0.4), emissionRate: 0, bursts: [new C.ParticleBurst({ time: 0, minimum: 400, maximum: 600 })], emitter: new C.ConeEmitter(C.Math.toRadians(35)), lifetime: 5, loop: false, lift: -9.8, drag: 0.5 }));
+  } else {
+    fx.push(particles(mm, { startColor: C.Color.fromCssColorString('#fff2b0'), endColor: C.Color.fromCssColorString('#ff3000').withAlpha(0), startScale: 2, endScale: 7, minimumParticleLife: 0.6, maximumParticleLife: 1.8, minimumSpeed: 12, maximumSpeed: 40 + spd * 0.25, imageSize: new C.Cartesian2(size * 0.35, size * 0.35), emissionRate: 0, bursts: [new C.ParticleBurst({ time: 0, minimum: 500, maximum: 700 })], emitter: new C.SphereEmitter(size / 4), lifetime: 3, loop: false, lift: 6 }));
+    // persistent black smoke column drifting with the wind
+    fx.push(particles(mm, { startColor: C.Color.fromCssColorString('#2b2724').withAlpha(0.75), endColor: C.Color.fromCssColorString('#6f6a66').withAlpha(0), startScale: 3, endScale: 30, minimumParticleLife: 12, maximumParticleLife: 22, minimumSpeed: 6, maximumSpeed: 12, imageSize: new C.Cartesian2(size * 0.5, size * 0.5), emissionRate: 25, emitter: new C.CircleEmitter(size / 3), lift: 2, drag: 0.15 }));
+  }
+  // break into pieces: each piece is a copy of the aircraft showing one group of parts
+  const s = ac.spec, M = s.model, centers = { front: [M.noseX - M.L * 0.2, 0, 0], rear: [M.noseX - M.L * 0.75, 0, -M.D * 0.3], wingL: [M.wingX - M.root * 0.3, -s.b * 0.28, M.wingZ ?? 0], wingR: [M.wingX - M.root * 0.3, s.b * 0.28, M.wingZ ?? 0] };
+  const q0 = ac.crashQ || ac.q, gentle = spd < 25;
+  for (const [grp, c] of Object.entries(centers)) {
+    if (gentle && grp !== 'front') continue; // slow crash: the airframe stays in one piece
+    const names = modelInfo.groups[grp]; if (!names?.length) continue;
+    const pw = add(P, qrot(q0, c));
+    const rnd = () => (Math.random() - 0.5);
+    const up = norm(P), kick = gentle ? 0 : 0.25 + Math.random() * 0.3;
+    const dv = add(scl([rnd(), rnd(), rnd()], spd * 0.25 * kick), scl(up, spd * 0.12 * kick + (water ? 0 : 3)));
+    const d = { grp, names, c, p: pw, v: add(scl(v, gentle ? 0.4 : 0.55 + Math.random() * 0.2), dv), q: q0.slice(), w: gentle ? [0, 0, 0] : [rnd() * 3, rnd() * 3, rnd() * 3], model: null, water, settled: false };
+    C.Model.fromGltfAsync({ url: modelUrl, shadows: C.ShadowMode.ENABLED, forwardAxis: C.Axis.X, upAxis: C.Axis.Y }).then(mdl => { d.model = scene.primitives.add(mdl);
+      mdl.readyEvent.addEventListener(() => { for (const n of modelInfo.nodeNames) { const nd = mdl.getNode(n); if (nd) nd.show = names.includes(n); } }); });
+    if (!water && (grp.startsWith('wing') || grp === 'front')) d.fire = particles(C.Matrix4.IDENTITY.clone(), { startColor: C.Color.fromCssColorString('#ffd36a').withAlpha(0.95), endColor: C.Color.fromCssColorString('#ff2a00').withAlpha(0), startScale: 1.5, endScale: 5, minimumParticleLife: 0.6, maximumParticleLife: 1.4, minimumSpeed: 2, maximumSpeed: 6, imageSize: new C.Cartesian2(size * 0.12, size * 0.12), emissionRate: 90, emitter: new C.SphereEmitter(size * 0.08), lift: 8 });
+    debris.push(d);
+  }
+  if (model) model.show = false;
   audio.boom();
+}
+function updateDebris(dt) {
+  for (const d of debris) {
+    if (!d.settled) {
+      d.v = add(d.v, scl(norm(d.p), -9.81 * dt)); d.v = scl(d.v, 1 - 0.08 * dt); d.p = add(d.p, scl(d.v, dt));
+      const dq = qmul(d.q, [0, d.w[0], d.w[1], d.w[2]]); d.q = qnorm(d.q.map((x, i) => x + 0.5 * dq[i] * dt));
+      const g = ecefToGeodetic(d.p), gh = heightAt(g[0] * R2D, g[1] * R2D) ?? lastGround, pen = gh + (d.water ? -1.5 : 0.6) - g[2];
+      if (pen > 0) { const up = norm(d.p); d.p = add(d.p, scl(up, pen)); const vn = dot(d.v, up);
+        if (vn < 0) d.v = sub(d.v, scl(up, vn * (d.water ? 1.0 : 1.35))); d.v = scl(d.v, d.water ? 0.9 : 0.82); d.w = scl(d.w, d.water ? 0.9 : 0.75);
+        if (Math.hypot(...d.v) < 0.6) { d.settled = true; } }
+    }
+    if (d.model && d.model.ready) { const F = qrot(d.q, [1, 0, 0]), Lv = qrot(d.q, [0, -1, 0]), U = qrot(d.q, [0, 0, -1]), t = sub(d.p, qrot(d.q, d.c));
+      d.model.modelMatrix = C.Matrix4.fromArray([F[0], F[1], F[2], 0, Lv[0], Lv[1], Lv[2], 0, U[0], U[1], U[2], 0, t[0], t[1], t[2], 1]); }
+    if (d.fire) d.fire.modelMatrix = C.Transforms.eastNorthUpToFixedFrame(new C.Cartesian3(...d.p));
+  }
 }
 // ---------- input
 addEventListener('keydown', e => { if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return; const k = e.key.toLowerCase(); if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'tab', '/', 'pageup', 'pagedown'].includes(k)) e.preventDefault(); if (e.repeat) return; keys.add(k); onKey(k, e); });
@@ -193,7 +248,9 @@ function readControls(dt) {
   c.rev = k.has('t') ? 1 : 0; if (c.rev) c.thr = Math.max(c.thr, 0.7);
   if (!ac.assist) { if (k.has('y')) c.trim = clamp(c.trim + dt * 0.12, -1, 1); if (k.has('n')) c.trim = clamp(c.trim - dt * 0.12, -1, 1); }
   // auto ground spoilers + autobrake-ish
-  if (s.spoilers && ac.onGround && c.thr < 0.1 && ac.out.gs > 60 && !c.spoil) { c.spoil = 1; }
+  if (s.spoilers && ac.onGround && c.thr < 0.1 && ac.out.gs > 60 && !c.spoil && !ac.wasRolling) { c.spoil = 1; ac.autobrake = true; toast('Spoilers deployed · Autobrake MED'); }
+  if (ac.onGround && ac.out.gs > 40) ac.wasRolling = ac.wasRolling || c.thr > 0.5; if (!ac.onGround) ac.wasRolling = false;
+  if (ac.autobrake) { if (c.thr > 0.3 || ac.out.gs < 25 || !ac.onGround) ac.autobrake = false; else if (!c.brake) c.brake = 0.45; }
   if (ap.at && ap.spd !== null && !k.has('shift') && !k.has('control')) { const err = ap.spd - ac.out.ias; c.thr = clamp(c.thr + err * 0.06 * dt, 0.02, ac.spec.engines.ab ? 0.95 : 1); }
 }
 // ---------- autopilot (outer loops -> assisted inner loop)
@@ -225,7 +282,7 @@ function updateCamera(dt) {
     const cy = Math.cos(look.yaw * D2R), sy = Math.sin(look.yaw * D2R), cp = Math.cos(look.pitch * D2R), sp = Math.sin(look.pitch * D2R);
     let dir = add(add(scl(F, cy * cp), scl(Rt, sy * cp)), scl(U, sp)); let up = norm(cross(cross(dir, U), dir));
     // head shake from g / turbulence / ground roll
-    const sh = (ac.onGround ? Math.min(ac.out.gs / 160, 1) * 0.004 : 0) + Math.abs((ac.nz || 1) - 1) * 0.0015; dir = norm(add(dir, [(Math.random() - .5) * sh, (Math.random() - .5) * sh, (Math.random() - .5) * sh]));
+    const sh = (ac.onGround ? Math.min(ac.out.gs / 160, 1) * 0.004 : 0) + Math.abs((ac.nz || 1) - 1) * 0.0015 + (ac.stallFrac || 0) * 0.02 * (ac.onGround ? 0 : 1) + ac.spoil * Math.min(ac.out.ias / 250, 1) * 0.004; dir = norm(add(dir, [(Math.random() - .5) * sh, (Math.random() - .5) * sh, (Math.random() - .5) * sh]));
     cam.setView({ destination: new C.Cartesian3(...p), orientation: { direction: new C.Cartesian3(...dir), up: new C.Cartesian3(...up) } });
     if (model) model.show = false; return; }
   if (model) model.show = true; cam.frustum.fov = C.Math.toRadians(60);
@@ -248,6 +305,7 @@ function updateCamera(dt) {
     const dir = norm(sub(P, look.flyby)); cam.setView({ destination: new C.Cartesian3(...look.flyby), orientation: { direction: new C.Cartesian3(...dir), up: new C.Cartesian3(...norm(cross(cross(dir, upG), dir))) } });
     cam.frustum.fov = clamp(Math.atan(size * 3 / len3(sub(P, look.flyby))), 0.08, 1.1);
   }
+  if (look.shake > 0.01) { look.shake *= Math.exp(-dt * 1.2); const k = look.shake * 0.8; cam.move(new C.Cartesian3((Math.random() - .5) * k, (Math.random() - .5) * k, (Math.random() - .5) * k), 1); cam.position = C.Cartesian3.add(cam.position, new C.Cartesian3((Math.random() - .5) * k, (Math.random() - .5) * k, (Math.random() - .5) * k), new C.Cartesian3()); }
   // keep camera above ground
   const cg = C.Cartographic.fromCartesian(cam.position); const gh = heightAt(cg.latitude * R2D, cg.longitude * R2D);
   if (gh !== undefined && cg.height < gh + 1.5) { cg.height = gh + 1.5; cam.position = C.Cartographic.toCartesian(cg); }
@@ -255,12 +313,33 @@ function updateCamera(dt) {
 const len3 = v => Math.hypot(v[0], v[1], v[2]);
 // ---------- model pose
 let propAng = 0;
+const _T = new C.Matrix4(), _R = new C.Matrix3(), _Q = new C.Quaternion(), _ax = new C.Cartesian3();
+function setHinge(name, ang) { const h = modelInfo.hinges[name]; if (!h) return; const nd = model.getNode(name); if (!nd) return;
+  const o = h.o, a = h.axis; _ax.x = a[0]; _ax.y = -a[2]; _ax.z = a[1];
+  C.Quaternion.fromAxisAngle(_ax, ang, _Q); C.Matrix3.fromQuaternion(_Q, _R);
+  nd.matrix = C.Matrix4.fromRotationTranslation(_R, new C.Cartesian3(o[0], -o[2], o[1]), _T); }
 function updateModel(dt) {
-  if (!model || !model.ready) return;
+  if (!model || !model.ready || !modelInfo) return;
+  if (ac.crashed) { updateDebris(dt); lights.show = false; return; }
+  model.show = view !== 'cockpit'; lights.show = true;
   const F = qrot(ac.q, [1, 0, 0]), L = qrot(ac.q, [0, -1, 0]), U = qrot(ac.q, [0, 0, -1]), P = ac.pos;
   const m = model.modelMatrix; // FLU columns
   C.Matrix4.fromArray([F[0], F[1], F[2], 0, L[0], L[1], L[2], 0, U[0], U[1], U[2], 0, P[0], P[1], P[2], 1], 0, m); model.modelMatrix = m;
-  const gn = model.getNode('gear'); if (gn) gn.show = ac.gearPos > 0.15;
+  const gn = model.getNode('gear'); if (gn) gn.show = ac.gearPos > 0.3;
+  const sf = ac.surf || { de: 0, da: 0, dr: 0 }, s = ac.spec, d = D2R;
+  const flapMax = s.cat === 'jet' ? 38 : 30;
+  setHinge('flapR', ac.flap * flapMax * d); setHinge('flapL', ac.flap * flapMax * d);
+  setHinge('ailR', -sf.da * 20 * d + ac.flap * 5 * d); setHinge('ailL', sf.da * 20 * d + ac.flap * 5 * d);
+  setHinge('elevR', sf.de * 25 * d); setHinge('elevL', sf.de * 25 * d);
+  setHinge('rudder', -sf.dr * 27 * d);
+  const sp = ac.spoil * 45 * d; setHinge('spoilR', -(sp + Math.max(0, sf.da) * 25 * d)); setHinge('spoilL', -(sp + Math.max(0, -sf.da) * 25 * d));
+  setHinge('elevonR', (sf.de * 18 - sf.da * 15) * d); setHinge('elevonL', (sf.de * 18 + sf.da * 15) * d);
+  // lights
+  const t = performance.now() / 1000, strobe = (t % 1.2) < 0.06 || ((t - 0.15) % 1.2 + 1.2) % 1.2 < 0.05, beacon = (t % 1.0) < 0.12;
+  const landOn = ac.gearPos > 0.5 && ac.out.alt < 10000;
+  for (const l of modelInfo.lp) { if (!l.p) { l.prim.show = false; continue; } const w = add(P, qrot(ac.q, l.p)); l.prim.position = new C.Cartesian3(w[0], w[1], w[2]);
+    l.prim.show = l.key.startsWith('str') ? strobe : l.key.startsWith('beacon') ? beacon : l.key.startsWith('land') ? landOn : l.key.startsWith('ab') ? (ac.ab || (ac.spec.engines.ab && ac.eng > 0.9 && ac.ctl.thr > 0.96)) : true;
+    if (l.key.startsWith('ab')) l.prim.pixelSize = 18 + Math.random() * 10; }
 }
 // ---------- main loop
 let wxTimer = 0, slowTimer = 0, fpsAcc = 0, fpsN = 0;

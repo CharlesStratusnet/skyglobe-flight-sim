@@ -137,7 +137,7 @@ function runwayPrimitive(rw, h) {
 export class Buildings {
   constructor(viewer) { this.v = viewer; this.prims = []; this.last = null; this.busy = false; this.google = null; this.mode = 'osm'; }
   async enableGoogle(key) {
-    try { const ts = await C.createGooglePhotorealistic3DTileset({ key }, { maximumScreenSpaceError: 8, cacheBytes: 1.5e9 });
+    try { const ts = await C.createGooglePhotorealistic3DTileset({ key }, { maximumScreenSpaceError: this.sse || 8, cacheBytes: 1.5e9, maximumCacheOverflowBytes: 1e9 });
       this.google = this.v.scene.primitives.add(ts); this.mode = 'google'; this.clearOsm(); this.v.scene.globe.show = true; return true; }
     catch (e) { console.warn('Google 3D tiles failed', e); return false; }
   }

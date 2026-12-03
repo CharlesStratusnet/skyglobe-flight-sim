@@ -94,7 +94,7 @@ export class Aircraft {
     }
     this.thrust = thrust; this.mass = s.mass + Math.max(this.fuel, 0);
     // --- flight assist (model-inversion rate command)
-    let de = c.elev, da = c.ail, dr = c.rud;
+    let de = c.elev, da = c.ail, dr = -c.rud;
     const Vn = Math.max(V, 15), p = this.w[0], qq = this.w[1], r = this.w[2];
     const ph = p * s.b / (2 * Vn), qh = qq * s.c / (2 * Vn), rh = r * s.b / (2 * Vn);
     // --- aerodynamic coefficients (controls zero)
@@ -112,7 +112,10 @@ export class Aircraft {
     const spoilerFrac = this.spoil;
     CL *= 1 - 0.45 * spoilerFrac * (s.spoilers ? 1 : 0) - (brakes ? 0.15 * f : 0);
     const gearDrag = s.fixedGear ? 0 : 0.018 * this.gearPos * (s.cat === 'jet' ? 1 : 1.2);
-    const CDi = s.k * (CLatt * (1 - fs)) ** 2;
+    const hb = Math.max((this._agl ?? 1e4) + (s.gear[1]?.p[2] || 2) * 0.3, 0.5) / s.b; // height over span
+    const ge = hb < 1.2 ? (16 * hb) ** 2 / (1 + (16 * hb) ** 2) : 1; this.groundEffect = 1 - ge;
+    if (hb < 1.2) CL *= 1 + 0.12 * Math.max(0, 1 - hb / 1.2) ** 2;
+    const CDi = s.k * (CLatt * (1 - fs)) ** 2 * ge;
     let CD = s.CD0 + CDi + s.flapCD * f * (brakes ? 1.4 : 1) + gearDrag + wave + 0.06 * spoilerFrac + 1.6 * Math.sin(aAbs) ** 2 * fs + 0.5 * Math.abs(Math.sin(beta)) ** 2;
     if (s.speedbrake) CD += 0.04 * spoilerFrac;
     let CY = s.CYb * beta;
@@ -156,7 +159,7 @@ export class Aircraft {
       const L0 = qS * s.b * Cl;
       da = clamp((Ix * pdot - L0) / (qcS * s.b * s.Clda) / (s.maxDa * D2R), -1, 1);
       // yaw damper / turn coordination
-      if (!this.onGround) { const N0 = qS * s.b * Cn; const rdot = beta * 4 - r * 2.5; dr = clamp(c.rud + ((Iz * rdot - N0) / (qcS * s.b * s.Cndr)) / (s.maxDr * D2R) * 0.5, -1, 1); }
+      if (!this.onGround) { const N0 = qS * s.b * Cn; const rdot = beta * 4 - r * 2.5; dr = clamp(-c.rud + ((Iz * rdot - N0) / (qcS * s.b * s.Cndr)) / (s.maxDr * D2R) * 0.5, -1, 1); }
     } else {
       de = clamp(de + c.trim, -1, 1);
     }
@@ -254,7 +257,7 @@ export class Aircraft {
     if (this.nz > s.gLimit[1] * 1.5 + 0.5 || this.nz < s.gLimit[0] * 1.5 - 0.5) this.crash(`Structural failure (${this.nz.toFixed(1)} G)`);
     if (Math.sqrt(sigma) * V * KT > s.Vne * 1.25 && (!s.Mmo || mach > s.Mmo * 1.08)) this.crash('Overspeed — structural failure');
   }
-  crash(reason) { if (!this.crashed) { this.crashed = reason; this.vel = [0, 0, 0]; this.w = [0, 0, 0]; } }
+  crash(reason) { if (!this.crashed) { this.crashed = reason; this.crashVel = this.vel.slice(); this.crashW = this.w.slice(); this.crashPos = this.pos.slice(); this.crashQ = this.q.slice(); this.vel = [0, 0, 0]; this.w = [0, 0, 0]; } }
   computeOutputs(env) {
     this.updateGeo();
     const [hdg, pit, rol] = hprFromQ(this.q, this.lat, this.lon);
