@@ -5,7 +5,7 @@ export function drawHUD(cv, o, ac, ap, extra) {
   const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
   const s = ac.spec, PW = 430, PH = 330, x0 = 16, y0 = H - PH - 16;
   // panel bg
-  g.fillStyle = 'rgba(8,10,14,0.82)'; rr(g, x0, y0, PW + 300, PH, 10); g.fill();
+  g.fillStyle = 'rgba(8,10,14,0.1)'; rr(g, x0, y0, PW + 300, PH, 10); g.fill();
   // ---- attitude
   const cx = x0 + 215, cy = y0 + 150, R = 110;
   g.save(); g.beginPath(); rr(g, cx - R, cy - R, 2 * R, 2 * R, 8); g.clip();
