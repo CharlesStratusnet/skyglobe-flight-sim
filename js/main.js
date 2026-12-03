@@ -1,0 +1,306 @@
+import { FLEET, byId } from './aircraft.js';
+import { Aircraft } from './physics.js';
+import { heightAt, ensureArea, heightAtAsync, addRunwayFlatten, makeTerrainProvider, RWY_LIFT, setGeoOffset, getGeoOffset } from './terrain.js';
+import { createViewer, Airports, Buildings, Weather } from './world.js';
+import { buildAircraft } from './models.js';
+import { drawHUD } from './hud.js';
+import { Audio } from './audio.js';
+import { haversine, bearing, destPoint, D2R, R2D, qrot, scl, add, sub, dot, norm, cross, ecefToGeodetic } from './geo.js';
+const C = window.Cesium, $ = s => document.querySelector(s);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), angDiff = (a, b) => ((a - b + 540) % 360) - 180;
+
+const airportsData = await (await fetch('airports.json')).json();
+// pre-flatten Sydney-area runways before the globe streams any terrain
+const _flatPre = new Set(['YSSY', 'YSBK']);
+for (const code of _flatPre) { const a = airportsData.find(x => x[0] === code); if (a) await Promise.all(a[9].map(r => addRunwayFlatten({ ap: a[0], key: a[0] + r[0], la1: r[1], lo1: r[2], la2: r[4], lo2: r[5], wm: Math.max(r[7], 60) * 0.3048 }))); }
+const viewer = await createViewer('globe');
+const scene = viewer.scene, cam = scene.camera;
+const airports = new Airports(viewer, airportsData), buildings = new Buildings(viewer), weather = new Weather(viewer), audio = new Audio();
+let ac = null, model = null, modelSpec = null, view = 'chase', paused = false, lastT = performance.now(), muted = false;
+const ap = { on: false, hdg: null, alt: null, spd: null, vs: 0, vsMode: false, at: false, mode: 'HDG', rwy: null };
+const look = { yaw: 0, pitch: 0, dist: 1, orbitYaw: 160, orbitPitch: 12 };
+const keys = new Set(); let fx = []; let lastTouch = null, crashShown = false;
+const env = { ground: (la, lo) => heightAt(la, lo) ?? lastGround, wind: [0, 0, 0], turb: 0 }; let lastGround = 0;
+window.sim = { get ac() { return ac; }, viewer, ap, weather, buildings, airports, keys };
+
+// ---------- locations (Sydney focus + world)
+const SYD = airports.find('YSSY');
+const LOCS = [
+  { id: 'yssy34l', name: 'Sydney (YSSY) — Rwy 34L, ready for takeoff', apt: 'YSSY', rwy: '34L' },
+  { id: 'yssy16r', name: 'Sydney (YSSY) — Rwy 16R, ready for takeoff', apt: 'YSSY', rwy: '16R' },
+  { id: 'yssy34r', name: 'Sydney (YSSY) — Rwy 34R', apt: 'YSSY', rwy: '34R' },
+  { id: 'yssy25', name: 'Sydney (YSSY) — Rwy 25', apt: 'YSSY', rwy: '25' },
+  { id: 'yssy07', name: 'Sydney (YSSY) — Rwy 07', apt: 'YSSY', rwy: '07' },
+  { id: 'app16r', name: 'Final approach Rwy 16R — 10 nm, over the Harbour', apt: 'YSSY', rwy: '16R', final: 10 },
+  { id: 'app34l', name: 'Final approach Rwy 34L — 8 nm, over Botany Bay', apt: 'YSSY', rwy: '34L', final: 8 },
+  { id: 'harbour', name: 'Sydney Harbour Bridge & Opera House flyover (1,500 ft)', air: [-33.80, 151.235, 1500, 230, 220] },
+  { id: 'cbd', name: 'Low pass over the CBD (1,200 ft)', air: [-33.905, 151.20, 1200, 0, 220] },
+  { id: 'ysbk', name: 'Bankstown (YSBK) — Rwy 29C', apt: 'YSBK', rwy: '29C' },
+  { id: 'bluemtns', name: 'Blue Mountains — Three Sisters (5,000 ft)', air: [-33.70, 150.40, 5000, 200, 230] },
+];
+// ---------- UI
+const acSel = $('#acSel'), locSel = $('#locSel');
+FLEET.forEach(a => acSel.add(new Option(a.name, a.id))); LOCS.forEach(l => locSel.add(new Option(l.name, l.id)));
+acSel.value = localStorage.acId || 'a320'; locSel.value = 'yssy34l';
+$('#startBtn').onclick = () => { audio.start(); start(); };
+$('#gkey').value = localStorage.gkey || '';
+$('#gkeyBtn').onclick = async () => { const k = $('#gkey').value.trim(); localStorage.gkey = k; if (!k) { buildings.disableGoogle(); airports.setGoogle(false); setGeoOffset(0); toast('Google 3D off — using OpenStreetMap buildings'); return; }
+  toast('Loading Google Photorealistic 3D…'); const ok = await buildings.enableGoogle(k); airports.setGoogle(ok); if (ok && ac) spawn(lastLoc()); toast(ok ? 'Google Photorealistic 3D enabled' : 'Google 3D failed — check key / Map Tiles API enabled'); };
+$('#timeSel').onchange = e => setTime(e.target.value);
+$('#wxSel').onchange = e => setWx(e.target.value);
+$('#searchBox').onkeydown = e => { if (e.key !== 'Enter') return; const r = airports.search(e.target.value); const box = $('#searchRes'); box.innerHTML = '';
+  r.slice(0, 25).forEach(a => { const d = document.createElement('div'); d.textContent = `${a[0]} ${a[1] ? '(' + a[1] + ') ' : ''}— ${a[2]}, ${a[7] || ''} ${a[8]}`;
+    d.onclick = () => { box.innerHTML = ''; const rws = airports.runways(a); if (!rws.length) return; const rw = rws.sort((x, y) => y.Lft - x.Lft)[0]; spawn({ apt: a[0], rwy: rw.id1 }); }; box.appendChild(d); }); };
+$('#menuBtn').onclick = () => togglePanel(); $('#resume').onclick = () => togglePanel(false);
+function togglePanel(v) { const p = $('#panel'); const show = v ?? p.classList.contains('hidden'); p.classList.toggle('hidden', !show); paused = show && !!ac; }
+function toast(t, ms = 3000) { const el = $('#toast'); el.textContent = t; el.style.opacity = 1; clearTimeout(el._t); el._t = setTimeout(() => el.style.opacity = 0, ms); }
+
+function setTime(v) { const now = C.JulianDate.now();
+  if (v === 'real') { viewer.clock.currentTime = now; return; }
+  const lonH = (ac ? ac.lon * R2D : 151.2) / 15, d = new Date(); const hour = { dawn: 6.2, morning: 9, noon: 12.5, afternoon: 16, sunset: 18.9, night: 22 }[v];
+  // Sydney local solar time -> UTC
+  const utc = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + (hour - lonH) * 3600e3;
+  viewer.clock.currentTime = C.JulianDate.fromDate(new Date(utc)); }
+async function setWx(v) { const s = weather.state;
+  if (v === 'live') { s.live = true; const r = await weather.fetchLive(ac ? ac.lat * R2D : -33.94, ac ? ac.lon * R2D : 151.18); if (r) toast(`Live weather: wind ${Math.round(r.windDir)}°/${Math.round(r.windKt)}kt, cloud ${r.cover}%, vis ${(r.vis / 1000).toFixed(0)}km, ${r.tempC}°C`); }
+  else { s.live = false; Object.assign(s, { clear: { windKt: 4, gustKt: 6, cover: 5, low: 5, mid: 0, high: 10, precip: 0, snow: 0, vis: 50000, code: 0 },
+    scattered: { windKt: 10, gustKt: 15, cover: 40, low: 40, mid: 20, high: 30, precip: 0, snow: 0, vis: 30000, base: 900, code: 2 },
+    overcast: { windKt: 14, gustKt: 22, cover: 95, low: 90, mid: 80, high: 50, precip: 0, snow: 0, vis: 12000, base: 600, code: 3 },
+    rain: { windKt: 18, gustKt: 30, cover: 100, low: 100, mid: 90, high: 60, precip: 4, snow: 0, vis: 5000, base: 400, code: 63 },
+    storm: { windKt: 28, gustKt: 45, cover: 100, low: 100, mid: 100, high: 100, precip: 12, snow: 0, vis: 2000, base: 300, code: 95 },
+    fog: { windKt: 2, gustKt: 3, cover: 100, low: 100, mid: 0, high: 0, precip: 0, snow: 0, vis: 400, base: 60, code: 45 },
+    snow: { windKt: 12, gustKt: 18, cover: 100, low: 100, mid: 60, high: 30, precip: 0, snow: 1.5, vis: 3000, base: 500, code: 73, tempC: -3 } }[v]); }
+  if (v !== 'live' && $('#windDir').value) s.windDir = +$('#windDir').value;
+  weather.cloudCenter = null; }
+
+// ---------- spawning
+async function spawn(loc) {
+  const spec = byId(acSel.value); localStorage.acId = spec.id;
+  $('#loading').classList.remove('hidden'); $('#loadTxt').textContent = 'Loading terrain & airport…';
+  let lat, lon, alt, hdg, spd = 0, pitch = 0, onGround = true;
+  if (loc.apt) {
+    const a = airports.find(loc.apt); const rws = airports.runways(a);
+    let rw = rws.find(r => r.id1 === loc.rwy || r.id2 === loc.rwy) || rws[0]; const fromEnd1 = rw.id1 === loc.rwy || (rw.id2 !== loc.rwy);
+    const [la1, lo1, la2, lo2] = fromEnd1 ? [rw.la1, rw.lo1, rw.la2, rw.lo2] : [rw.la2, rw.lo2, rw.la1, rw.lo1];
+    hdg = bearing(la1, lo1, la2, lo2); await ensureArea(la1, lo1, 1); const h = await addRunwayFlatten(rw);
+    ap.rwy = { la: la1, lo: lo1, hdg, h: h + RWY_LIFT, id: loc.rwy, la2, lo2 };
+    if (loc.final) { const d = loc.final * 1852, p = destPoint(la1, lo1, hdg + 180, d); lat = p[0]; lon = p[1]; alt = h + Math.tan(3 * D2R) * d + 15; spd = spec.Vref / 1.944 * 1.1; onGround = false; }
+    else { const p = destPoint(la1, lo1, hdg, 60 + spec.model.L * 0.3); lat = p[0]; lon = p[1]; alt = h + RWY_LIFT; }
+    if (!_flatPre.has(a[0])) { _flatPre.add(a[0]); viewer.terrainProvider = makeTerrainProvider(C); } // reload once so flattening is visible
+  } else { [lat, lon, alt, hdg, spd] = loc.air; alt *= 0.3048; spd /= 1.944; onGround = false; await ensureArea(lat, lon, 1); const gh = heightAt(lat, lon) ?? 0; alt = Math.max(alt, gh + 300); }
+  // calibrate DEM (MSL) to Google 3D tiles (ellipsoid) height
+  if (buildings.google) { $('#loadTxt').textContent = 'Aligning with Google 3D…'; const off = await calibrateGoogle(lat, lon); const d = off - getGeoOffset(); setGeoOffset(off); alt += d; if (ap.rwy) ap.rwy.h += d; }
+  ac = new Aircraft(spec);
+  if (onGround) { ac.reset(lat, lon, alt, hdg, 0); ac.reset(lat, lon, alt + ac.gearHeight() - 0.06, hdg, 0, ac.groundPitch()); }
+  else { ac.reset(lat, lon, alt, hdg, spd, 2); if (!spec.fixedGear && loc.final) { ac.ctl.gear = 1; ac.gearPos = 1; ac.ctl.flaps = spec.flaps.length - 1; ac.flap = 1; ac.ctl.thr = 0.55; ac.eng = 0.55; } }
+  lastGround = heightAt(lat, lon) ?? 0;
+  ap.on = false; ap.hdg = Math.round(hdg); ap.alt = Math.round(alt * 3.28 / 100) * 100 + (onGround ? 5000 : 0); ap.spd = null; ap.at = false; ap.mode = 'HDG';
+  await loadModel(spec);
+  clearFx(); crashShown = false; lastTouch = null; $('#crash').classList.add('hidden');
+  if (weather.state.live) await setWx('live');
+  airports.update(lat, lon); buildings.update(lat, lon, 0);
+  // wait for terrain tiles to render nearby
+  $('#loadTxt').textContent = 'Streaming imagery…';
+  await new Promise(r => { const t0 = performance.now(); const f = () => { if (scene.globe.tilesLoaded || performance.now() - t0 > 7000) r(); else setTimeout(f, 200); }; setTimeout(f, 800); });
+  $('#loading').classList.add('hidden'); togglePanel(false); paused = false; lastT = performance.now();
+  toast(`${spec.name} — ${onGround ? 'Hold B / Space for brakes · P parking brake is ON — press P to release' : 'You have control'}`, 6000);
+}
+async function calibrateGoogle(lat, lon) {
+  setGeoOffset(0); const dem = heightAt(lat, lon) ?? 0;
+  cam.setView({ destination: C.Cartesian3.fromDegrees(lon, lat, dem + 400), orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 } });
+  try { const res = await Promise.race([scene.sampleHeightMostDetailed([C.Cartographic.fromDegrees(lon, lat)], [model].filter(Boolean)), new Promise(r => setTimeout(() => r(null), 12000))]);
+    const gh = res && res[0] && res[0].height; if (gh !== undefined && gh !== null && isFinite(gh) && Math.abs(gh - dem) < 80) { console.log('geoid offset', (gh - dem).toFixed(2)); return gh - dem; } } catch (e) { console.warn(e); }
+  return 22; // fallback ~ Sydney geoid undulation
+}
+async function start() { spawn(LOCS.find(l => l.id === locSel.value)); }
+async function loadModel(spec) {
+  if (model) { scene.primitives.remove(model); model = null; }
+  const url = buildAircraft(spec);
+  model = await C.Model.fromGltfAsync({ url, shadows: C.ShadowMode.ENABLED, minimumPixelSize: 0, forwardAxis: C.Axis.X, upAxis: C.Axis.Y });
+  scene.primitives.add(model); modelSpec = spec;
+}
+// ---------- crash fx
+function clearFx() { fx.forEach(p => scene.primitives.remove(p)); fx = []; }
+function crashFx() {
+  const pos = new C.Cartesian3(...ac.pos), mm = C.Transforms.eastNorthUpToFixedFrame(pos);
+  const mk = (col1, col2, rate, life, size, speed) => { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g = cv.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, '#fff'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    return scene.primitives.add(new C.ParticleSystem({ image: cv, startColor: col1, endColor: col2, startScale: 1, endScale: 6, minimumParticleLife: life * 0.6, maximumParticleLife: life, minimumSpeed: speed * 0.5, maximumSpeed: speed, imageSize: new C.Cartesian2(size, size), emissionRate: rate, emitter: new C.CircleEmitter(ac.spec.b / 4), modelMatrix: mm, lifetime: 600,
+      updateCallback: (p, dt) => { const up = C.Cartesian3.normalize(p.position, new C.Cartesian3()); C.Cartesian3.multiplyByScalar(up, 4 * dt, up); C.Cartesian3.add(p.velocity, up, p.velocity); } })); };
+  fx.push(mk(C.Color.fromCssColorString('#ffcf6a').withAlpha(0.9), C.Color.fromCssColorString('#ff3a00').withAlpha(0), 120, 1.6, 14, 8));
+  fx.push(mk(C.Color.fromCssColorString('#3a3632').withAlpha(0.7), C.Color.fromCssColorString('#8a8580').withAlpha(0), 40, 14, 30, 6));
+  // fireball burst
+  const burst = scene.primitives.add(new C.ParticleSystem({ image: fx[0]._image ?? undefined, startColor: C.Color.ORANGE.withAlpha(1), endColor: C.Color.RED.withAlpha(0), startScale: 2, endScale: 14, minimumParticleLife: 0.8, maximumParticleLife: 2, minimumSpeed: 15, maximumSpeed: 45, imageSize: new C.Cartesian2(20, 20), emissionRate: 0, bursts: [new C.ParticleBurst({ time: 0, minimum: 300, maximum: 400 })], emitter: new C.SphereEmitter(ac.spec.b / 3), modelMatrix: mm, lifetime: 3, loop: false }));
+  fx.push(burst);
+  audio.boom();
+}
+// ---------- input
+addEventListener('keydown', e => { if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return; const k = e.key.toLowerCase(); if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'tab', '/', 'pageup', 'pagedown'].includes(k)) e.preventDefault(); if (e.repeat) return; keys.add(k); onKey(k, e); });
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
+function onKey(k, e) {
+  if (k === 'escape') return togglePanel();
+  if (!ac) return; const c = ac.ctl, s = ac.spec; audio.start();
+  if (k === 'g' && !s.fixedGear) { if (ac.onGround && c.gear === 1) return toast('Gear lever locked — weight on wheels'); c.gear = c.gear ? 0 : 1; toast(c.gear ? 'Gear DOWN' : 'Gear UP'); }
+  if (k === 'f') { c.flaps = Math.min(s.flaps.length - 1, c.flaps + 1); toast(`Flaps ${(s.flapLabels || s.flaps)[c.flaps]}`); }
+  if (k === 'v') { c.flaps = Math.max(0, c.flaps - 1); toast(`Flaps ${(s.flapLabels || s.flaps)[c.flaps]}`); }
+  if (k === 'p') { c.park = c.park ? 0 : 1; toast(c.park ? 'Parking brake SET' : 'Parking brake RELEASED'); }
+  if (k === '/') { c.spoil = c.spoil ? 0 : 1; toast(c.spoil ? 'Speed brakes / spoilers EXTENDED' : 'Spoilers RETRACTED'); }
+  if (k === 'c') { const vs = ['cockpit', 'chase', 'orbit', 'flyby']; setView(vs[(vs.indexOf(view) + 1) % vs.length]); }
+  if (k === '1') setView('cockpit'); if (k === '2') setView('chase'); if (k === '3') setView('orbit'); if (k === '4') setView('flyby');
+  if (k === 'z') { ap.on = !ap.on; if (ap.on) { ap.hdg = Math.round(ac.out.hdg); ap.alt = Math.max(Math.round(ac.out.alt / 100) * 100, ap.alt || 0); if (ac.out.onGround) ap.alt = Math.round((ac.out.alt + 3000) / 100) * 100; ap.mode = 'HDG'; } toast(ap.on ? `Autopilot ON — HDG ${ap.hdg} ALT ${ap.alt}` : 'Autopilot DISCONNECT'); if (!ap.on) audio.say('autopilot'); }
+  if (k === 'x') { ap.at = !ap.at; ap.spd = ap.at ? Math.round(ac.out.ias) : null; toast(ap.at ? `Autothrottle SPD ${ap.spd}` : 'Autothrottle OFF'); }
+  if (k === 'l') { if (!ap.rwy) return; ap.on = true; ap.mode = 'APPR'; ap.at = true; ap.spd = Math.round(s.Vref + 5); toast(`APPROACH armed — ILS ${ap.rwy.id}, SPD ${ap.spd}`); }
+  if (k === 'h' && ap.on) { ap.hdg = Math.round(ac.out.hdg); }
+  if (k === 'k') { ac.assist = !ac.assist; toast(ac.assist ? 'Flight assist ON (fly-by-wire rate command, auto-trim)' : 'Flight assist OFF — raw aerodynamics'); }
+  if (k === 'r') { spawn(lastLoc()); }
+  if (k === 'm') { muted = !muted; toast(muted ? 'Sound off' : 'Sound on'); }
+  if (k === 'i') $('#help').classList.toggle('hidden');
+  if (k === 'pause' || k === '`') { paused = !paused; toast(paused ? 'Paused' : 'Resumed'); }
+  if (ap.on && ap.mode !== 'APPR') { if (k === 'pageup' && e.shiftKey) ap.alt += 1000; if (k === ']') ap.hdg = (ap.hdg + 5) % 360; if (k === '[') ap.hdg = (ap.hdg + 355) % 360; if (k === "'") ap.alt += 500; if (k === ';') ap.alt = Math.max(500, ap.alt - 500); }
+  if (ap.at && (k === '.' || k === ',')) ap.spd += k === '.' ? 5 : -5;
+}
+let _lastLoc = null; function lastLoc() { return _lastLoc || LOCS.find(l => l.id === locSel.value); }
+const _spawn = spawn; spawn = async (l) => { _lastLoc = l; return _spawn(l); };
+function setView(v) { view = v; look.yaw = 0; look.pitch = 0; if (v === 'flyby') look.flyby = null; toast(`View: ${v}`); }
+// mouse look / orbit
+let drag = null; const cvs = scene.canvas;
+cvs.addEventListener('mousedown', e => drag = [e.clientX, e.clientY]); addEventListener('mouseup', () => drag = null);
+addEventListener('mousemove', e => { if (!drag) return; const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; drag = [e.clientX, e.clientY];
+  if (view === 'cockpit') { look.yaw = clamp(look.yaw + dx * 0.25, -170, 170); look.pitch = clamp(look.pitch - dy * 0.25, -80, 80); } else { look.orbitYaw += dx * 0.3; look.orbitPitch = clamp(look.orbitPitch + dy * 0.3, -80, 85); } });
+cvs.addEventListener('dblclick', () => { look.yaw = 0; look.pitch = 0; });
+cvs.addEventListener('wheel', e => { if (view === 'cockpit') { cam.frustum.fov = clamp(cam.frustum.fov + e.deltaY * 0.0008, 0.25, 1.6); } else look.dist = clamp(look.dist * (1 + e.deltaY * 0.001), 0.25, 30); e.preventDefault(); }, { passive: false });
+
+// ---------- controls integration
+const stick = { e: 0, a: 0, r: 0 };
+function readControls(dt) {
+  const c = ac.ctl, s = ac.spec, k = keys;
+  const pad = navigator.getGamepads ? [...navigator.getGamepads()].find(p => p) : null;
+  const dz = v => Math.abs(v) < 0.08 ? 0 : v;
+  const rate = 2.2, ret = 3.0;
+  const tgt = (neg, pos) => (k.has(pos[0]) || k.has(pos[1]) ? 1 : 0) - (k.has(neg[0]) || k.has(neg[1]) ? 1 : 0);
+  let te = tgt(['arrowdown', 's'], ['arrowup', 'w']) , ta = tgt(['arrowleft', 'a'], ['arrowright', 'd']), tr = tgt(['q', 'q'], ['e', 'e']);
+  const mv = (cur, t) => t ? clamp(cur + t * rate * dt * (Math.sign(t) !== Math.sign(cur) ? 2 : 1), -1, 1) : cur * Math.max(0, 1 - ret * dt);
+  stick.e = mv(stick.e, te); stick.a = mv(stick.a, ta); stick.r = mv(stick.r, tr);
+  if (pad) { const ax = pad.axes; if (Math.abs(ax[1]) > 0.08 || Math.abs(ax[0]) > 0.08) { stick.e = dz(ax[1]) * -1 * -1; stick.a = dz(ax[0]); }
+    if (ax.length > 2) stick.r = dz(ax[2]) || stick.r; const rt = pad.buttons[7]?.value || 0, lt = pad.buttons[6]?.value || 0; if (rt || lt) c.thr = clamp(c.thr + (rt - lt) * dt * 0.6, 0, 1); c.brake = pad.buttons[0]?.pressed ? 1 : c.brake; }
+  // stick convention: up arrow / W = nose down (push), down arrow / S = nose up (pull). elev positive = nose down.
+  if (!ap.on) { c.elev = stick.e; c.ail = stick.a; }
+  c.rud = stick.r;
+  if (k.has('shift') || k.has('pageup') || k.has('=') || k.has('+')) c.thr = clamp(c.thr + dt * 0.5, 0, 1);
+  if (k.has('control') || k.has('pagedown') || k.has('-')) c.thr = clamp(c.thr - dt * 0.5, 0, 1);
+  if (k.has('backspace')) c.thr = 0;
+  c.brake = (k.has('b') || k.has(' ')) ? 1 : (pad?.buttons[0]?.pressed ? 1 : 0);
+  c.rev = k.has('t') ? 1 : 0; if (c.rev) c.thr = Math.max(c.thr, 0.7);
+  if (!ac.assist) { if (k.has('y')) c.trim = clamp(c.trim + dt * 0.12, -1, 1); if (k.has('n')) c.trim = clamp(c.trim - dt * 0.12, -1, 1); }
+  // auto ground spoilers + autobrake-ish
+  if (s.spoilers && ac.onGround && c.thr < 0.1 && ac.out.gs > 60 && !c.spoil) { c.spoil = 1; }
+  if (ap.at && ap.spd !== null && !k.has('shift') && !k.has('control')) { const err = ap.spd - ac.out.ias; c.thr = clamp(c.thr + err * 0.06 * dt, 0.02, ac.spec.engines.ab ? 0.95 : 1); }
+}
+// ---------- autopilot (outer loops -> assisted inner loop)
+function autopilot(dt) {
+  if (!ap.on) return; const o = ac.out, c = ac.ctl; ac.assist = true;
+  if (Math.abs(stick.e) > 0.6 || Math.abs(stick.a) > 0.6) { ap.on = false; toast('Autopilot disconnected by pilot input'); audio.say('autopilot'); return; }
+  let hdgCmd = ap.hdg, vsCmd;
+  if (ap.mode === 'APPR' && ap.rwy) { const r = ap.rwy; const dist = haversine(o.lat, o.lon, r.la, r.lo), brg = bearing(r.la, r.lo, o.lat, o.lon);
+    const xte = Math.sin(angDiff(brg, r.hdg + 180) * D2R) * dist; // +ve right of centreline (looking along approach)
+    const along = Math.cos(angDiff(brg, r.hdg + 180) * D2R) * dist;
+    hdgCmd = r.hdg + clamp(xte * 0.03, -35, 35) * (along > 0 ? 1 : 0);
+    ap.lat = Math.abs(xte) < 150 ? 'LOC*' : 'LOC'; const pathAlt = r.h + Math.tan(3 * D2R) * Math.max(along, 0) + 15, agl = o.agl;
+    if (agl < 40 && along < 1500) { vsCmd = -Math.max(60, agl * 3); ap.vert = 'FLARE'; if (agl < 25) ap.spd = 0, c.thr = 0; }
+    else { vsCmd = -Math.tan(3 * D2R) * o.gs / 1.944 * 196.85 + clamp((pathAlt - ac.alt) * 3.28 * 4, -800, 800); ap.vert = Math.abs(pathAlt - ac.alt) < 30 ? 'G/S*' : 'G/S'; }
+    if (o.onGround) { ap.on = false; ap.at = false; c.thr = 0; c.rev = 0; toast('Touchdown — autopilot off. Brakes: Space, reverse: hold T'); return; }
+    if (along < 300 && o.agl < 15) hdgCmd = r.hdg; }
+  else vsCmd = ap.vsMode ? ap.vs : clamp((ap.alt - o.alt) * 4, -2200, 2500);
+  const bankCmd = clamp(angDiff(hdgCmd, o.hdg) * 1.8, -25, 25);
+  c.ail = clamp((bankCmd - o.roll) * 0.05, -0.6, 0.6);
+  const fpaCmd = Math.atan2(vsCmd / 196.85, Math.max(o.gs / 1.944, 30)) * R2D;
+  c.elev = clamp(-(fpaCmd - o.fpa) * 0.18, -0.5, 0.5);
+}
+// ---------- camera
+const tmpM = new C.Matrix4();
+function updateCamera(dt) {
+  const q = ac.q, P = ac.pos, F = qrot(q, [1, 0, 0]), Rt = qrot(q, [0, 1, 0]), D = qrot(q, [0, 0, 1]), U = scl(D, -1);
+  const upG = norm(P);
+  if (view === 'cockpit') { const e = ac.spec.eye; let p = add(P, add(add(scl(F, e[0]), scl(Rt, e[1])), scl(D, e[2])));
+    const cy = Math.cos(look.yaw * D2R), sy = Math.sin(look.yaw * D2R), cp = Math.cos(look.pitch * D2R), sp = Math.sin(look.pitch * D2R);
+    let dir = add(add(scl(F, cy * cp), scl(Rt, sy * cp)), scl(U, sp)); let up = norm(cross(cross(dir, U), dir));
+    // head shake from g / turbulence / ground roll
+    const sh = (ac.onGround ? Math.min(ac.out.gs / 160, 1) * 0.004 : 0) + Math.abs((ac.nz || 1) - 1) * 0.0015; dir = norm(add(dir, [(Math.random() - .5) * sh, (Math.random() - .5) * sh, (Math.random() - .5) * sh]));
+    cam.setView({ destination: new C.Cartesian3(...p), orientation: { direction: new C.Cartesian3(...dir), up: new C.Cartesian3(...up) } });
+    if (model) model.show = false; return; }
+  if (model) model.show = true; cam.frustum.fov = C.Math.toRadians(60);
+  const size = Math.max(ac.spec.b, ac.spec.model.L);
+  if (view === 'chase') { // spring-follow behind along velocity-ish heading
+    const fH = norm(sub(F, scl(upG, dot(F, upG)))); const want = add(add(P, scl(fH, -size * 1.5 * look.dist)), scl(upG, size * 0.35 * look.dist));
+    look.cpos = look.cpos ? add(look.cpos, scl(sub(want, look.cpos), Math.min(1, dt * 6))) : want;
+    look.cpos = add(look.cpos, scl(ac.vel, 0)); const tgt = add(P, scl(upG, size * 0.1)); const dir = norm(sub(tgt, look.cpos));
+    // keep camera at fixed offset relative to moving aircraft to avoid lag at high speed
+    const rel = sub(look.cpos, P); look.cpos = add(P, rel);
+    cam.setView({ destination: new C.Cartesian3(...look.cpos), orientation: { direction: new C.Cartesian3(...dir), up: new C.Cartesian3(...norm(cross(cross(dir, upG), dir))) } });
+  } else if (view === 'orbit') { const g = ecefToGeodetic(P); const enu = C.Transforms.eastNorthUpToFixedFrame(new C.Cartesian3(...P));
+    const yaw = (ac.out.hdg + look.orbitYaw) * D2R, pit = look.orbitPitch * D2R, r = size * 1.8 * look.dist;
+    const off = new C.Cartesian3(Math.sin(yaw) * Math.cos(pit) * r, Math.cos(yaw) * Math.cos(pit) * r, Math.sin(pit) * r);
+    let dest = C.Matrix4.multiplyByPoint(enu, off, new C.Cartesian3()); const dir = norm(sub(P, [dest.x, dest.y, dest.z]));
+    cam.setView({ destination: dest, orientation: { direction: new C.Cartesian3(...dir), up: new C.Cartesian3(...norm(cross(cross(dir, upG), dir))) } });
+  } else if (view === 'flyby') {
+    if (!look.flyby || len3(sub(P, look.flyby)) > size * 40) { const ahead = add(P, scl(norm(ac.vel[0] ? ac.vel : F), Math.max(size * 12, len3(ac.vel) * 4))); look.flyby = add(add(ahead, scl(Rt, size * 1.5)), scl(upG, size * 0.3));
+      const g = ecefToGeodetic(look.flyby); const gh = heightAt(g[0] * R2D, g[1] * R2D) ?? 0; if (g[2] < gh + 2) look.flyby = add(look.flyby, scl(upG, gh + 2 - g[2])); }
+    const dir = norm(sub(P, look.flyby)); cam.setView({ destination: new C.Cartesian3(...look.flyby), orientation: { direction: new C.Cartesian3(...dir), up: new C.Cartesian3(...norm(cross(cross(dir, upG), dir))) } });
+    cam.frustum.fov = clamp(Math.atan(size * 3 / len3(sub(P, look.flyby))), 0.08, 1.1);
+  }
+  // keep camera above ground
+  const cg = C.Cartographic.fromCartesian(cam.position); const gh = heightAt(cg.latitude * R2D, cg.longitude * R2D);
+  if (gh !== undefined && cg.height < gh + 1.5) { cg.height = gh + 1.5; cam.position = C.Cartographic.toCartesian(cg); }
+}
+const len3 = v => Math.hypot(v[0], v[1], v[2]);
+// ---------- model pose
+let propAng = 0;
+function updateModel(dt) {
+  if (!model || !model.ready) return;
+  const F = qrot(ac.q, [1, 0, 0]), L = qrot(ac.q, [0, -1, 0]), U = qrot(ac.q, [0, 0, -1]), P = ac.pos;
+  const m = model.modelMatrix; // FLU columns
+  C.Matrix4.fromArray([F[0], F[1], F[2], 0, L[0], L[1], L[2], 0, U[0], U[1], U[2], 0, P[0], P[1], P[2], 1], 0, m); model.modelMatrix = m;
+  const gn = model.getNode('gear'); if (gn) gn.show = ac.gearPos > 0.15;
+}
+// ---------- main loop
+let wxTimer = 0, slowTimer = 0, fpsAcc = 0, fpsN = 0;
+scene.preUpdate.addEventListener(() => {
+  const now = performance.now(); let dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  fpsAcc += dt; fpsN++; if (fpsAcc > 1) { $('#fps').textContent = `${Math.round(fpsN / fpsAcc)} fps`; fpsAcc = 0; fpsN = 0; }
+  if (!ac) return;
+  if (!paused) {
+    readControls(dt); autopilot(dt);
+    env.wind = weather.windNED(); env.turb = weather.turb(); env.dT = (weather.state.tempC ?? 15) - 15;
+    const gh = heightAt(ac.lat * R2D, ac.lon * R2D); if (gh !== undefined) lastGround = gh;
+    const wasGround = ac.onGround;
+    const snap = { pos: ac.pos.slice(), vel: ac.vel.slice(), q: ac.q.slice(), w: ac.w.slice() };
+    for (const k of ['thr', 'elev', 'ail', 'rud']) if (!isFinite(ac.ctl[k])) ac.ctl[k] = 0;
+    ac.step(dt, env);
+    if (!ac.pos.every(isFinite) || !ac.q.every(isFinite)) { console.warn('physics NaN — restored'); Object.assign(ac, snap); ac.w = [0, 0, 0]; }
+    if (ac.lastTouch && ac.lastTouch !== lastTouch?.src) { const vs = ac.lastTouch.vs; const a = Math.abs(vs);
+      lastTouch = { src: ac.lastTouch, txt: `${Math.round(vs)} fpm  ${a < 120 ? 'BUTTER!' : a < 240 ? 'Smooth' : a < 400 ? 'Firm' : a < 600 ? 'Hard' : 'Very hard'}`, col: a < 240 ? '#3cff9a' : a < 400 ? '#fff' : '#ff6040' };
+      toast(`Touchdown: ${lastTouch.txt}`, 5000); audio.thump(a / 400); }
+    if (ac.crashed && !crashShown) { crashShown = true; crashFx(); $('#crashWhy').textContent = ac.crashed; $('#crash').classList.remove('hidden'); setView('orbit'); look.dist = 3; }
+  }
+  updateModel(dt); updateCamera(dt);
+  drawHUD($('#hud'), ac.out, ac, ap, { wind: `${String(Math.round(weather.state.windDir)).padStart(3, '0')}°/${Math.round(weather.state.windKt)}kt${weather.state.gustKt > weather.state.windKt + 5 ? ' G' + Math.round(weather.state.gustKt) : ''}`,
+    oat: `${Math.round(weather.state.tempC ?? 15)}°C  ${Math.round(weather.state.qnh ?? 1013)} hPa`, lastTouch });
+  $('#hud').style.display = view === 'cockpit' || $('#hudAll').checked ? '' : 'none';
+  try { audio.update(ac.out, ac, view, muted); } catch (e) { console.warn('audio', e); }
+  slowTimer -= dt; if (slowTimer <= 0) { slowTimer = 1; const la = ac.lat * R2D, lo = ac.lon * R2D;
+    { const ahead = destPoint(la, lo, ac.out.trk, Math.min(ac.out.gs * 0.514 * 60, 15000)); ensureArea(la, lo, 1); ensureArea(ahead[0], ahead[1], 1); }
+    airports.update(la, lo); if ($('#bldg').checked) buildings.update(la, lo, ac.out.agl * 0.3048); else buildings.clearOsm();
+    weather.update(la, lo, cam.position); airports.updatePapi(cam.position);
+    const sunUp = isDay(); airports.setNight(!sunUp);
+    $('#status').textContent = `${ac.spec.name} · ${la.toFixed(4)}, ${lo.toFixed(4)} · ${buildings.mode === 'google' ? 'Google 3D' : (buildings.count ? buildings.count.toLocaleString() + ' OSM buildings' : 'buildings loading…')}`; }
+  wxTimer -= dt; if (wxTimer <= 0) { wxTimer = 600; if (weather.state.live) weather.fetchLive(ac.lat * R2D, ac.lon * R2D); }
+  if (weather.rain) weather.rain.modelMatrix = C.Transforms.eastNorthUpToFixedFrame(cam.position);
+});
+function isDay() { const sp = C.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(viewer.clock.currentTime); const icrf = C.Transforms.computeIcrfToFixedMatrix(viewer.clock.currentTime); if (!icrf) return true;
+  const sun = C.Matrix3.multiplyByVector(icrf, sp, new C.Cartesian3()); return C.Cartesian3.dot(C.Cartesian3.normalize(sun, sun), C.Cartesian3.normalize(new C.Cartesian3(...ac.pos), new C.Cartesian3())) > -0.05; }
+// initial view: Sydney from above
+cam.setView({ destination: C.Cartesian3.fromDegrees(151.19, -33.99, 6000), orientation: { heading: C.Math.toRadians(10), pitch: C.Math.toRadians(-25), roll: 0 } });
+$('#loading').classList.add('hidden');
+weather.fetchLive(-33.94, 151.18);
+{ let k = localStorage.gkey; if (!k) { try { k = (await import('../config.js?' + Date.now())).GOOGLE_KEY; } catch (_) {} }
+  if (k) buildings.enableGoogle(k).then(ok => { airports.setGoogle(ok); toast(ok ? 'Google Photorealistic 3D enabled' : 'Google 3D failed — check the key and that Map Tiles API is enabled', 6000); if (ok) $('#bldg').checked = false; }); }
