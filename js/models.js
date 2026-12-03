@@ -116,12 +116,16 @@ export function buildAircraft(spec, liveryId) {
     const rootLE = [wx, sg * yR, wz], tipLE = [wx - (half - yR) * sw, sg * half, wz - (half - yR) * dh];
     const W = { rootLE, tipLE, rootCh: M.root, tipCh: M.tip, thick: [0, 0, -1], th: fighter ? 0.05 : 0.13, nS: 3 };
     const fl = fighter ? [0.05, 0.45] : [0.06, 0.62], ai = fighter ? [0.5, 0.95] : [0.66, 0.93], cs = fighter ? 0.78 : 0.74;
-    panel(B, 'wing' + side, 'paint', { ...W, c0: 0, c1: cs });
-    for (const [s0, s1] of [[0, fl[0]], [fl[1], ai[0]], [ai[1], 1]]) panel(B, 'wing' + side, 'paint', { ...W, c0: cs, c1: 1, s0, s1, nS: 1 });
-    panel(B, 'flap' + side, 'flapc', { ...W, c0: cs, c1: 1, s0: fl[0], s1: fl[1], nS: 2 });
-    panel(B, 'ail' + side, 'flapc', { ...W, c0: cs, c1: 1, s0: ai[0], s1: ai[1], nS: 1 });
+    panel(B, 'wing' + side, tex ? 'wingtex' : 'paint', { ...W, c0: 0, c1: cs });
+    for (const [s0, s1] of [[0, fl[0]], [fl[1], ai[0]], [ai[1], 1]]) panel(B, 'wing' + side, tex ? 'wingtex' : 'paint', { ...W, c0: cs, c1: 1, s0, s1, nS: 1 });
+    panel(B, 'flap' + side, tex ? 'wingtex' : 'flapc', { ...W, c0: cs, c1: 1, s0: fl[0], s1: fl[1], nS: 2 });
+    panel(B, 'ail' + side, tex ? 'wingtex' : 'flapc', { ...W, c0: cs, c1: 1, s0: ai[0], s1: ai[1], nS: 1 });
     const hp = (s) => { const le = lerp3(rootLE, tipLE, s), ch = M.root + (M.tip - M.root) * s; return add(le, [-cs * ch, 0, 0]); };
     for (const [nm, [s0, s1]] of [['flap', fl], ['ail', ai]]) { const a = hp(s0), b = hp(s1); info.hinges[nm + side] = { o: a, axis: norm(sg > 0 ? sub(b, a) : sub(a, b)) }; (B.nodes[nm + side] ||= { prims: {} }).origin = a; }
+    // flap-track fairings (canoes) under the trailing edge
+    if (!fighter && spec.cat === 'jet') for (const sf of [0.17, 0.33, 0.49, 0.64, 0.78].slice(0, spec.mass > 200000 ? 5 : 4)) { const hpnt = hp(sf), ch = M.root + (M.tip - M.root) * sf, rr = 0.16 + ch * 0.022;
+      const x0 = hpnt[0] + ch * 0.12, x1 = hpnt[0] - ch * (1 - cs) - ch * 0.22, y = hpnt[1], z = hpnt[2] + rr * 0.9;
+      loft(B, () => 'wing' + side, () => 'paint', [[x0, 0.02, 0.02, z - rr * 0.6, y], [x0 - (x0 - x1) * 0.12, rr * 0.8, rr * 0.9, z, y], [x0 - (x0 - x1) * 0.55, rr, rr * 1.15, z + rr * 0.15, y], [x1 + 0.3, rr * 0.45, rr * 0.55, z + rr * 0.2, y], [x1, 0.02, 0.02, z + rr * 0.1, y]], 12); }
     // spoilers (upper surface panels, hinge at front)
     if (spec.spoilers) { const s0 = 0.18, s1 = 0.6, c0 = 0.56, c1 = cs; B.begin(null);
       const pt = (s, c) => { const le = lerp3(rootLE, tipLE, s), ch = M.root + (M.tip - M.root) * s; return add(add(le, [-c * ch, 0, 0]), [0, 0, -naca(c, W.th) * ch - 0.01]); };
@@ -142,7 +146,11 @@ export function buildAircraft(spec, liveryId) {
       const flat = spec.id === 'b738' ? 0.88 : 1;
       loft(B, () => en, (i) => i <= 1 ? 'lip' : i >= 5 ? 'nozzle' : 'nacelle', [[ex + 0.02, r * 0.86, r * 0.86 * flat, ez, ey2], [ex, r * 0.98, r * 0.98 * flat, ez, ey2], [ex - Le * 0.12, r, r * flat, ez, ey2], [ex - Le * 0.45, r * 0.98, r * 0.98 * flat, ez, ey2], [ex - Le * 0.75, r * 0.85, r * 0.85, ez, ey2], [ex - Le * 0.82, r * 0.72, r * 0.72, ez, ey2], [ex - Le * 1.0, r * 0.55, r * 0.55, ez, ey2], [ex - Le * 1.0 - 0.01, r * 0.3, r * 0.3, ez, ey2]], 32, [ex - Le * 0.5, ey2, ez]);
       // fan face + spinner (recessed)
-      disc(B, en, 'fan', [ex - Le * 0.1, ey2, ez], r * 0.9, 32);
+      disc(B, en, 'fanback', [ex - Le * 0.22, ey2, ez], r * 0.92, 32);
+      { const fx = ex - Le * 0.1, nb = spec.mass > 200000 ? 22 : 18; B.begin([fx - 2, ey2, ez]);
+        for (let k = 0; k < nb; k++) { const th = k / nb * Math.PI * 2, P = (rad, dth, dx) => [fx + dx, ey2 + Math.sin(th + dth) * rad, ez + Math.cos(th + dth) * rad];
+          B.quad(en, 'fan', P(r * 0.22, -0.09, 0.06), P(r * 0.9, -0.05, 0.12), P(r * 0.9, 0.11, -0.1), P(r * 0.22, 0.13, -0.06)); }
+        B.end(); }
       loft(B, () => en, () => 'spinner', [[ex - Le * 0.1 + r * 0.32, 0.01, 0.01, ez, ey2], [ex - Le * 0.1 + r * 0.12, r * 0.17, r * 0.17, ez, ey2], [ex - Le * 0.1, r * 0.22, r * 0.22, ez, ey2]], 16, [ex - Le, ey2, ez]);
       loft(B, () => en, () => 'nozzle', [[ex - Le * 1.0, r * 0.32, r * 0.32, ez, ey2], [ex - Le * 1.18, 0.05, 0.05, ez, ey2]], 16, [ex, ey2, ez]);
       // pylon
@@ -164,8 +172,8 @@ export function buildAircraft(spec, liveryId) {
   if (M.hspan) for (const sg of [1, -1]) { const side = sg > 0 ? 'R' : 'L', rx = tx + M.hchord * (fighter ? 1.0 : 2.0), ry = fighter ? R * 1.0 : rAt(rx)[0] * 0.7;
     const rootLE = [rx, sg * ry, htz], tipLE = [rx - (M.hspan / 2 - ry) * hsw, sg * M.hspan / 2, htz - (M.hspan / 2) * Math.tan((fighter ? 0 : 7) * D2R)];
     const T = { rootLE, tipLE, rootCh: M.hchord, tipCh: M.hchord * 0.38, thick: [0, 0, -1], th: 0.1 };
-    panel(B, 'hstab', 'paint', { ...T, c0: 0, c1: fighter ? 1 : 0.7 });
-    if (!fighter) { panel(B, 'elev' + side, 'flapc', { ...T, c0: 0.7, c1: 1, s0: 0.05, s1: 0.98 });
+    panel(B, 'hstab', tex ? 'wingtex' : 'paint', { ...T, c0: 0, c1: fighter ? 1 : 0.7 });
+    if (!fighter) { panel(B, 'elev' + side, tex ? 'wingtex' : 'flapc', { ...T, c0: 0.7, c1: 1, s0: 0.05, s1: 0.98 });
       const a = add(lerp3(rootLE, tipLE, 0.05), [-0.7 * (M.hchord + (M.hchord * 0.38 - M.hchord) * 0.05), 0, 0]), b = add(lerp3(rootLE, tipLE, 0.98), [-0.7 * (M.hchord + (M.hchord * 0.38 - M.hchord) * 0.98), 0, 0]);
       info.hinges['elev' + side] = { o: a, axis: norm(sg > 0 ? sub(b, a) : sub(a, b)) }; (B.nodes['elev' + side] ||= { prims: {} }).origin = a; }
     else { info.hinges['stab' + side] = null; } }
@@ -219,9 +227,9 @@ const MATS = (M, LV) => ({
   paint: [...M.color, 1, 0.1, 0.38], livery: LV ? [...hex(LV.tail[0] === '#ffffff' ? LV.tc : LV.tail[0]), 1, 0.15, 0.35] : [...M.stripe, 1, 0.15, 0.35], cheat: [...M.stripe, 1, 0.15, 0.35], belly: [0.72, 0.74, 0.77, 1, 0.25, 0.4],
   glass: [0.03, 0.05, 0.08, 1, 0.6, 0.08], window: [0.05, 0.07, 0.1, 1, 0.5, 0.12], canopy: [0.55, 0.42, 0.12, 1, 0.9, 0.05],
   flapc: [M.color[0] * 0.9, M.color[1] * 0.9, M.color[2] * 0.92, 1, 0.12, 0.4],
-  nacelle: LV ? [...hex(LV.ec), 1, 0.3, 0.3] : [0.92, 0.92, 0.93, 1, 0.3, 0.3], lip: [0.82, 0.83, 0.86, 1, 0.95, 0.18], nozzle: [0.32, 0.31, 0.3, 1, 0.85, 0.42], fan: [0.09, 0.09, 0.1, 1, 0.7, 0.35], spinner: [0.25, 0.25, 0.27, 1, 0.9, 0.25],
+  nacelle: LV ? [...hex(LV.ec), 1, 0.3, 0.3] : [0.92, 0.92, 0.93, 1, 0.3, 0.3], lip: [0.82, 0.83, 0.86, 1, 0.95, 0.18], nozzle: [0.32, 0.31, 0.3, 1, 0.85, 0.42], fan: [0.34, 0.35, 0.38, 1, 0.95, 0.28], spinner: [0.25, 0.25, 0.27, 1, 0.9, 0.25],
   strut: [0.78, 0.79, 0.8, 1, 0.9, 0.3], tire: [0.05, 0.05, 0.05, 1, 0, 0.85], hub: [0.6, 0.6, 0.62, 1, 0.9, 0.3],
-  skin: [1, 1, 1, 1, 0.12, 0.32], tailtex: [1, 1, 1, 1, 0.15, 0.3],
+  skin: [1, 1, 1, 1, 0.04, 0.22], tailtex: [1, 1, 1, 1, 0.04, 0.22], wingtex: [1, 1, 1, 1, 0.12, 0.35], fanback: [0.04, 0.04, 0.05, 1, 0.3, 0.6],
 });
 
 // Fan-made airline liveries (not affiliated with any airline). Colours approximate each carrier's scheme; emblems are simplified.
@@ -328,10 +336,27 @@ function tailTexture(spec, LV) {
   const gr = g.createLinearGradient(0, 0, S, S); gr.addColorStop(0, 'rgba(255,255,255,0.10)'); gr.addColorStop(1, 'rgba(0,0,0,0.10)'); g.fillStyle = gr; g.fillRect(0, 0, S, S);
   return cv.toDataURL('image/png');
 }
+function wingTexture(spec) {
+  const W = 1024, H = 1024, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  // u = chord fraction (x, 0 = leading edge), v = span fraction (y, 0 = root)
+  g.fillStyle = '#e4e7eb'; g.fillRect(0, 0, W, H);
+  const le = g.createLinearGradient(0, 0, W * 0.1, 0); le.addColorStop(0, '#a9adb3'); le.addColorStop(0.7, '#c4c8cd'); le.addColorStop(1, '#e4e7eb'); g.fillStyle = le; g.fillRect(0, 0, W * 0.1, H);
+  g.strokeStyle = 'rgba(70,80,90,0.22)'; g.lineWidth = 1.5;
+  for (const u of [0.1, 0.18, 0.3, 0.45, 0.6, 0.74, 0.86]) { g.beginPath(); g.moveTo(u * W, 0); g.lineTo(u * W, H); g.stroke(); }
+  for (let v = 0; v < 1; v += 1 / 14) { g.beginPath(); g.moveTo(W * 0.1, v * H); g.lineTo(W * 0.74, v * H); g.stroke(); }
+  g.strokeStyle = 'rgba(70,80,90,0.12)'; for (let v = 0; v < 1; v += 1 / 42) { g.beginPath(); g.moveTo(W * 0.1, v * H); g.lineTo(W * 0.74, v * H); g.stroke(); }
+  // walkway outline near the root + NO STEP stencils
+  g.strokeStyle = 'rgba(25,25,25,0.75)'; g.lineWidth = 4; g.strokeRect(W * 0.28, H * 0.01, W * 0.3, H * 0.2);
+  g.fillStyle = 'rgba(25,25,25,0.6)'; g.font = 'bold 22px Arial'; g.textAlign = 'center';
+  for (const v of [0.35, 0.55, 0.75]) g.fillText('NO STEP', W * 0.5, v * H);
+  // hinge line gap
+  g.fillStyle = 'rgba(40,45,50,0.35)'; g.fillRect(W * 0.735, 0, 4, H);
+  return cv.toDataURL('image/jpeg', 0.9);
+}
 function toGltf(B, spec, texData, LV) {
   const mats = MATS(spec.model, spec.id === 'f35' ? null : LV), matNames = Object.keys(mats);
   const images = [], textures = [], texOf = {};
-  if (texData) { images.push({ uri: skinTexture(spec, texData, texData.lv) }, { uri: tailTexture(spec, texData.lv) }); textures.push({ source: 0, sampler: 0 }, { source: 1, sampler: 0 }); texOf.skin = 0; texOf.tailtex = 1; }
+  if (texData) { images.push({ uri: skinTexture(spec, texData, texData.lv) }, { uri: tailTexture(spec, texData.lv) }); textures.push({ source: 0, sampler: 0 }, { source: 1, sampler: 0 }); texOf.skin = 0; texOf.tailtex = 1; images.push({ uri: wingTexture(spec) }); textures.push({ source: 2, sampler: 0 }); texOf.wingtex = 2; }
   const bufs = [], accessors = [], views = [], meshes = []; let off = 0;
   const pushBuf = (arr, target) => { const b = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength); bufs.push(b); const pad = (4 - b.length % 4) % 4; if (pad) bufs.push(new Uint8Array(pad));
     views.push({ buffer: 0, byteOffset: off, byteLength: b.length, target }); off += b.length + pad; return views.length - 1; };
